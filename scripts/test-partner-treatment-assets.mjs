@@ -113,3 +113,72 @@ await assert.rejects(store.restorePartnerDraftBanner(record,banner),/可編輯/)
 pageStatus = "draft"; settings.public = true;
 await assert.rejects(store.restorePartnerDraftBanner(record,banner),/私人圖片/);
 console.log("Partner treatment library, private bucket, image decoding, receipt ordering, idempotent retries and editor recovery passed.");
+
+
+// Exercise the real draft media HTTP handler with both permitted identities.
+// No production session, database, network or Storage writes.
+const hash = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+const filename = hash + ".webp";
+let mediaAllowedBrand = brand, mediaPermission = true, mediaPublic = false, mediaDraft = true, mediaDownloads = 0;
+const media = load("src/app/lp/partner-media/[requestId]/[filename]/route.ts", {
+  "@/lib/supabase/admin": { createSupabaseAdminClient: () => ({ storage: { from: () => ({
+    download: async () => { mediaDownloads++; return { data: new Blob([bytes]) }; },
+  }) } }) },
+  "@/lib/data/partnerPromotionStore": { readPartnerRecord: async () => record,
+    canReadPartnerMedia: async (_record, _path, allowDraft) => allowDraft ? mediaDraft : mediaPublic },
+  "@/lib/acquisition/partnerPromotion": identityTools,
+  "@/lib/security/internalAccessServer": { requireModuleAccess: async () => ({
+    allowed: mediaPermission, access: { source: "shared_password", accessLevel: "master", accountScope: "customer", workspaceSlug: "alyssa" },
+  }) },
+  "@/lib/security/gosAffiliateAccess": { getGosAffiliateBrandId: async () => mediaAllowedBrand },
+});
+const mediaRequest = () => media.GET(new Request("https://app.example.test/lp/partner-media/" + id + "/" + filename), {params:Promise.resolve({requestId:id,filename})});
+assert.equal((await mediaRequest()).status,200, "Authorized legacy Master can preview its draft image");
+mediaAllowedBrand = null;
+assert.equal((await mediaRequest()).status,404, "Unqualified shared password cannot read private banner");
+mediaAllowedBrand = id;
+assert.equal((await mediaRequest()).status,404, "Foreign brand cannot read private banner");
+mediaAllowedBrand = brand; mediaPermission = false;
+assert.equal((await mediaRequest()).status,404, "Missing module permission cannot read private banner");
+assert.equal(mediaDownloads,1);
+mediaPublic = true;
+assert.equal((await mediaRequest()).status,200, "Published images remain publicly accessible without internal authority");
+mediaPublic = false; mediaPermission = true; mediaDraft = false;
+assert.equal((await mediaRequest()).status,404, "Archived/unavailable draft remains inaccessible");
+assert.equal(mediaDownloads,2);
+console.log("PASS: real partner media HTTP handler allows verified scoped private preview and preserves public published images.");
+
+// Actual server action boundaries: both creation and recovery use the shared
+// authorization decision; only an authorized owner can reach the store.
+let actionIdentity = { source:"shared_password",accessLevel:"master",accountScope:"customer",workspaceSlug:"alyssa" };
+let actionBrand = brand, created = 0, restored = 0, configReads = 0;
+const actions = load("src/app/campaigns/partners/actions.ts", {
+  "next/cache": { revalidatePath() {}, revalidateTag() {} },
+  "next/navigation": { redirect(url) { throw new Error("redirect:" + url); } },
+  "@/lib/data/configuration": { getAcquisitionConfigurationData: async () => {configReads++; return {available:true,source:"supabase",config:{brands:[{id:brand,slug:"gos-beauty"}],forms:[]}};} },
+  "@/lib/data/partnerPromotionStore": {
+    createPartnerPromotionDraft: async (value) => {assert.equal(value.brandId,brand);created++;return {record};},
+    listPartnerRecords: async () => [], PartnerBannerPendingError: store.PartnerBannerPendingError,
+    readPartnerRecord: async () => record, restorePartnerDraftBanner: async () => {restored++;},
+  },
+  "@/lib/acquisition/partnerPromotion": identityTools,
+  "@/lib/data/publicFormConfig": {PUBLIC_FORM_CONFIG_CACHE_TAG:"synthetic"},
+  "@/lib/security/gosAffiliateAccess": {getGosAffiliateBrandId:async () => actionBrand},
+  "@/lib/security/internalAccessServer": {
+    verifyCurrentInternalAccess: async () => ({ok:true,access:actionIdentity}),
+    requireModuleAccess: async () => ({allowed:true,access:actionIdentity}),
+    canAccessInternalBrand: (_access, value) => value === brand,
+  },
+});
+const data = new FormData();
+for(const [key,value] of Object.entries({requestId:id,kind:"koc",displayName:"Fixture",templatePageId:"official",treatmentId:"trial",packageIds:"offer",branchId:"location",promotionId:id})) data.set(key,value);
+data.set("banner",banner);
+await assert.rejects(actions.createPartnerPromotionAction({error:null},data),/redirect:\/landing-pages\//);
+assert.equal(created,1);
+assert.match((await actions.restorePartnerBannerAction({message:""},data)).message,/已儲存/);
+assert.equal(restored,1);
+actionBrand=null;actionIdentity={...actionIdentity,accessLevel:"admin"};
+assert.match((await actions.createPartnerPromotionAction({error:null},data)).error,/未獲授權/);
+assert.match((await actions.restorePartnerBannerAction({message:""},data)).message,/未獲授權/);
+assert.equal(created,1);assert.equal(restored,1);assert.equal(configReads,1);
+console.log("PASS: actual Affiliate creation and banner recovery permit legacy Master, deny standard shared password before any writes.");

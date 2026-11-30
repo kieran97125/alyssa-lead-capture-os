@@ -22,7 +22,7 @@ export const maxDuration = 60;
 const panel = "rounded-[var(--radius-panel)] border border-system-border bg-system-card p-5 sm:p-6";
 export default async function PartnerPromotionsPage() {
   const access = await requireModuleAccess("campaigns");
-  if (!access.allowed || access.access.source !== "supabase_auth") redirect("/login?next=/campaigns/partners");
+  if (!access.allowed) redirect("/login?next=/campaigns/partners");
   const gosBrandId = await getGosAffiliateBrandId(access.access);
   if (!gosBrandId) notFound();
   const [catalogue, pages] = await Promise.all([getAcquisitionConfigurationData(), getLandingPageList()]);

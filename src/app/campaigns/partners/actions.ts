@@ -13,7 +13,7 @@ const str = (data: FormData, key: string) => String(data.get(key) ?? "").trim();
 export async function createPartnerPromotionAction(_state: PartnerCreationState, data: FormData): Promise<PartnerCreationState> {
   const session = await verifyCurrentInternalAccess();
   const permission = await requireModuleAccess("campaigns");
-  if (!session.ok || !permission.allowed || session.access.source !== "supabase_auth") return { error: "請使用已授權的公司帳戶登入。" };
+  if (!session.ok || !permission.allowed) return { error: "請使用已授權的帳戶登入。" };
   const gosBrandId = await getGosAffiliateBrandId(session.access);
   if (!gosBrandId) return { error: "你未獲授權管理 GOS。" };
   const configuration = await getAcquisitionConfigurationData();
@@ -57,7 +57,7 @@ export async function createPartnerPromotionAction(_state: PartnerCreationState,
 export async function restorePartnerBannerAction(_state: { message: string }, data: FormData) {
   const session = await verifyCurrentInternalAccess();
   const access = await requireModuleAccess("landing_pages");
-  if (!session.ok || !access.allowed || session.access.source !== "supabase_auth") return { message: "請先登入有權管理此草稿的帳戶。" };
+  if (!session.ok || !access.allowed) return { message: "請先登入有權管理此草稿的帳戶。" };
   const gosBrandId = await getGosAffiliateBrandId(session.access);
   if (!gosBrandId) return { message: "你未獲授權管理 GOS。" };
   try {

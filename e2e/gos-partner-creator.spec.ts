@@ -36,8 +36,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 }]) {
   test(`GOS-only Affiliate navigation and header at ${viewport.width}px`, async ({page}) => {
     await page.setViewportSize(viewport);
-    for (const permitted of [true,false]) {
-      await page.goto("/e2e/acquisition-management?view=affiliate-nav&purpose=" + (permitted ? "gos" : "other"));
+    for (const purpose of ["gos", "other", "owner", "legacy-admin"]) {
+      const permitted = purpose === "gos" || purpose === "owner";
+      await page.goto("/e2e/acquisition-management?view=affiliate-nav&purpose=" + purpose);
       const headerEntry = page.locator("header").getByRole("link", {name:"GOS Affiliate Management", exact:true});
       await expect(headerEntry).toHaveCount(permitted ? 1 : 0);
       if (permitted) {

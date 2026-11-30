@@ -15,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 export default async function GosPartnerPaymentsPage() {
   const access = await requireModuleAccess("campaigns");
-  if (!access.allowed || access.access.source !== "supabase_auth") redirect("/login?next=/campaigns/partners/payments");
+  if (!access.allowed) redirect("/login?next=/campaigns/partners/payments");
 
   const gosBrandId = await getGosAffiliateBrandId(access.access);
   if (!gosBrandId) notFound();

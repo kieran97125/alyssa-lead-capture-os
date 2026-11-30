@@ -142,6 +142,12 @@ console.log("PASS: bounded authorized activity requests distinguish complete zer
  const gosId = id(8001), otherId = id(8002), workspaceId = id(8003);
  let reads = 0, response = { data: { id: gosId, slug: "gos-beauty", workspace_id: workspaceId }, error: null };
  let fail = false, filters = [];
+ let workspaceResponse = { data: { id: workspaceId, slug: "alyssa", status: "active", is_legacy_customer: true }, error: null };
+ const workspaceLookup = {
+   select() { return this; }, eq(k,v) { filters.push([k,v]); return this; },
+   abortSignal() { return this; }, retry() { return this; },
+   async maybeSingle() { reads++; if (fail) throw Error("outage"); return workspaceResponse; },
+ };
  const lookup = {
    select() { return this; }, eq(k,v) { filters.push([k,v]); return this; },
    abortSignal() { return this; }, retry() { return this; },
@@ -151,7 +157,7 @@ console.log("PASS: bounded authorized activity requests distinguish complete zer
    react: { cache: fn => fn },
    "@/lib/security/workspacePermissions": permissions,
    "@/lib/supabase/admin": { hasSupabaseAdminEnv: () => true, createSupabaseAdminClient: () => ({
-     from: table => { assert.equal(table,"brands"); return lookup; }
+     from: table => { if (table === "marketing_workspaces") return workspaceLookup; assert.equal(table,"brands"); return lookup; }
    }) },
  });
  const member = { source:"supabase_auth", accountScope:"customer", memberId:id(8004), workspaceId,
@@ -161,7 +167,15 @@ console.log("PASS: bounded authorized activity requests distinguish complete zer
  assert.equal(await gos.getGosAffiliateBrandId({...member,brandIds:[otherId]}),null);
  assert.equal(await gos.getGosAffiliateBrandId({...member,brandIds:[gosId,otherId]}),gosId);
  assert.equal(await gos.getGosAffiliateBrandId({...member,accessLevel:"master",brandIds:[]}),gosId);
+ const legacyOwner = { source: "shared_password", accessLevel: "master", accountScope: "customer", workspaceSlug: "alyssa" };
+ filters = [];
+ assert.equal(await gos.getGosAffiliateBrandId(legacyOwner),gosId);
+ assert.deepEqual(filters,[["slug","alyssa"],["status","active"],["is_legacy_customer",true],["workspace_id",workspaceId],["slug","gos-beauty"]]);
  const beforeDenied = reads;
+ for (const override of [{accessLevel:"admin"},{workspaceSlug:"foreign"},{workspaceSlug:undefined},{accountScope:undefined},{source:"development_not_configured"}]) {
+   assert.equal(await gos.getGosAffiliateBrandId({...legacyOwner,...override}),null);
+ }
+ assert.equal(reads,beforeDenied);
  for (const override of [{source:"shared_password",accessLevel:"master"},{source:"unauthenticated"},{workspaceId:undefined},{memberId:undefined},{accountScope:undefined},{modulePermissions:{dashboard:true}},{modulePermissions:{launchhub:false}},{brandIds:[]}]) {
    assert.equal(await gos.getGosAffiliateBrandId({...member,...override}),null);
  }
@@ -170,8 +184,16 @@ console.log("PASS: bounded authorized activity requests distinguish complete zer
    response = {data,error:null};
    assert.equal(await gos.getGosAffiliateBrandId(member),null);
  }
+ for (const data of [null,{id:workspaceId,slug:"foreign",status:"active",is_legacy_customer:true},{id:workspaceId,slug:"alyssa",status:"suspended",is_legacy_customer:true},{id:workspaceId,slug:"alyssa",status:"active",is_legacy_customer:false}]) {
+   workspaceResponse = {data,error:null};
+   assert.equal(await gos.getGosAffiliateBrandId(legacyOwner),null);
+ }
+ workspaceResponse = {data:{id:workspaceId,slug:"alyssa",status:"active",is_legacy_customer:true},error:null};
+ assert.equal(await gos.getGosAffiliateBrandId({...legacyOwner,workspaceId:otherId}),null);
  response = {data:{id:gosId,slug:"gos-beauty",workspace_id:workspaceId},error:Error("unavailable")};
  assert.equal(await gos.getGosAffiliateBrandId(member),null);
+ assert.equal(await gos.getGosAffiliateBrandId(legacyOwner),null);
  fail=true;
  assert.equal(await gos.getGosAffiliateBrandId(member),null);
- console.log("PASS: GOS Affiliate access requires verified company member, same-workspace brand and LaunchHub permission; revoked grants and provider outages fail closed.");
+ assert.equal(await gos.getGosAffiliateBrandId(legacyOwner),null);
+ console.log("PASS: GOS Affiliate access permits the signed legacy workspace Master and verified scoped members; standard shared passwords, foreign workspace, revoked grants and provider outages fail closed.");
