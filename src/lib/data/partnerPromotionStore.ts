@@ -1,13 +1,15 @@
 import "server-only";
+import sharp from "sharp";
+import { designatedTreatmentSections, getGosTreatmentSource, gosOfficialTreatmentSections, GOS_SHARED_TEMPLATE } from "@/lib/acquisition/gosTreatmentLibrary";
 import { createHash } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { prepareManagedFormPayload } from "@/lib/data/formManagement";
 import { getPublishedLandingPageBySlug, getLandingPageEditorState } from "@/lib/data/landingPageStore";
 import { getResolvedLandingPageContentSections, type LandingPageContent, type LandingPageImageAssets } from "@/lib/data/landingPages";
 import type { ConfigurationData, FormSetting } from "@/lib/data/configuration";
-import { getPublicBaseUrl } from "@/lib/data/appUrl";
+import { getGosPartnerOrigin, gosPartnerTemplate } from "@/lib/acquisition/gosPartnerBrand";
 import {
-  PARTNER_MEDIA_BUCKET, bannerFileType, isPartnerId, isPartnerToken, isPartnerPageReferrer,
+  PARTNER_MEDIA_BUCKET, PARTNER_BANNER_MAX_BYTES, bannerFileType, isPartnerId, isPartnerToken, isPartnerPageReferrer,
   parsePartnerToken, readPartnerIdentity, partnerTokenBase, partnerMediaPath, isPartnerMediaPath,
   type PartnerIdentity,
 } from "@/lib/acquisition/partnerPromotion";
@@ -63,39 +65,66 @@ export async function resolvePartnerCapture(form: {id: string; brand_id: string;
   const record = token ? await readPartnerRecord(token.promotionId) : null;
   if (!record || record.formId !== form.id || record.brandId !== form.brand_id || record.formToken !== form.public_form_token) throw new Error("partner_capture_not_bound");
   const page = await readPartnerPage(record);
-  if (!page || page.status !== "published" || !isPartnerPageReferrer(referer, page.slug, form.allowed_domains)) throw new Error("partner_capture_page_required");
+  if (!page || page.status !== "published" || !isPartnerPageReferrer(referer, page.slug, [getGosPartnerOrigin()])) throw new Error("partner_capture_page_required");
   const published = await getPublishedLandingPageBySlug(page.slug);
   if (!published || published.formId !== record.formId || published.brandId !== record.brandId) throw new Error("partner_capture_page_required");
   return record.identity;
 }
-export async function storePartnerBanner(brandId: string, promotionId: string, file: File) {
-  if (!isPartnerId(brandId) || !isPartnerId(promotionId) || file.size > 700_000) throw new Error("圖片上限 700KB，請先壓縮圖片。");
-  const bytes = new Uint8Array(await file.arrayBuffer());
+async function decodePartnerBanner(promotionId: string, file: File) {
+  if (!isPartnerId(promotionId) || !file.size || file.size > PARTNER_BANNER_MAX_BYTES) throw new Error("請選擇 700KB 以內的圖片。");
+  const bytes = Buffer.from(await file.arrayBuffer());
   const type = bannerFileType(bytes);
   if (!type || type.mime !== file.type) throw new Error("請上載有效 JPG、PNG 或 WebP 圖片。");
-  const hash = createHash("sha256").update(bytes).digest("hex");
-  const filename = hash + "." + type.extension;
-  const key = [brandId, promotionId, filename].join("/");
-  const storage = createSupabaseAdminClient().storage.from(PARTNER_MEDIA_BUCKET);
-  const upload = await storage.upload(key, bytes, { contentType: type.mime, upsert: false });
-  if (upload.error) {
-    const existing = await storage.download(key);
-    if (existing.error || !existing.data || createHash("sha256").update(new Uint8Array(await existing.data.arrayBuffer())).digest("hex") !== hash)
-      throw new Error("未能儲存 Banner；請核對合作頁圖片儲存服務。");
-  }
-  return partnerMediaPath(promotionId, filename);
+  try {
+    const decoder = sharp(bytes, { limitInputPixels: 12_000_000, failOn: "warning" });
+    const meta = await decoder.metadata();
+    if ((meta.pages ?? 1) !== 1 || type.mime !== "image/" + meta.format) throw new Error();
+    await decoder.stats(); // Decode pixel data too, so truncated files do not become accepted drafts.
+  } catch { throw new Error("未能讀取完整的靜態圖片，請重新選擇 Banner。"); }
+  const filename = createHash("sha256").update(bytes).digest("hex") + "." + type.extension;
+  return { bytes, filename, path: partnerMediaPath(promotionId, filename), contentType: type.mime };
 }
-function approvedSharedSections(template: Awaited<ReturnType<typeof getLandingPageEditorState>>) {
-  if (!template) return [];
-  // Only treatment process/image sections are reused. Campaign prices, headline,
-  // promotion-specific copy and links do not belong to the shared template.
-  return getResolvedLandingPageContentSections(template.page)
-    .filter(section => section.type === "steps" || section.type === "image_grid")
-    .map(section => ({ ...section, items: section.items.map(item => ({ ...item, ctaText: "", ctaUrl: "" })) }));
+export async function partnerBannerIsAvailable(brandId: string, promotionId: string, path: string) {
+  if (!isPartnerId(brandId) || !isPartnerMediaPath(path) || !path.startsWith("/lp/partner-media/" + promotionId + "/")) return false;
+  const filename = path.split("/").at(-1)!;
+  const { data, error } = await createSupabaseAdminClient().storage.from(PARTNER_MEDIA_BUCKET).download([brandId, promotionId, filename].join("/"));
+  if (error || !data || data.size > PARTNER_BANNER_MAX_BYTES) return false;
+  const bytes = Buffer.from(await data.arrayBuffer());
+  const type = bannerFileType(bytes);
+  return !!type && filename === createHash("sha256").update(bytes).digest("hex") + "." + type.extension;
+}
+export class PartnerBannerPendingError extends Error {
+  constructor(readonly pageId: string, message: string) { super(message); }
+}
+async function uploadAcceptedBanner(record: PartnerRecord, banner: Awaited<ReturnType<typeof decodePartnerBanner>>) {
+  const promotionId = record.identity.promotionId;
+  const key = [record.brandId, promotionId, banner.filename].join("/");
+  const storage = createSupabaseAdminClient().storage;
+  const settings = await storage.getBucket(PARTNER_MEDIA_BUCKET);
+  if (settings.error || settings.data?.public !== false) {
+    throw new Error("草稿已儲存，私人圖片儲存暫未就緒。稍後可在這份草稿重新上載同一張 Banner。");
+  }
+  const { error } = await storage.from(PARTNER_MEDIA_BUCKET)
+    .upload(key, banner.bytes, { contentType: banner.contentType, upsert: false });
+  if (error && !(await partnerBannerIsAvailable(record.brandId, promotionId, banner.path))) {
+    throw new Error("草稿已儲存，Banner 暫時未能上載。可在此重試，或稍後到該草稿重新上載。");
+  }
+}
+export async function restorePartnerDraftBanner(record: PartnerRecord, file: File) {
+  const page = await readPartnerPage(record);
+  const draft = page && await getLandingPageEditorState(record.pageId);
+  if (!page || !draft?.canPersist || page.status === "archived" || draft.page.formId !== record.formId || draft.page.brandId !== record.brandId) {
+    throw new Error("未能核實可編輯的合作頁草稿。");
+  }
+  const banner = await decodePartnerBanner(record.identity.promotionId, file);
+  if (banner.path !== draft.page.heroImageUrl && banner.path !== draft.page.mobileHeroImageUrl) {
+    throw new Error("這張圖片與草稿記錄不同。請用原來的 Banner 及瀏覽器重試，或在圖片欄儲存新的圖片連結。");
+  }
+  await uploadAcceptedBanner(record, banner);
 }
 export async function createPartnerPromotionDraft(input: {
   config: ConfigurationData; identity: PartnerIdentity; brandId: string; treatmentId: string;
-  packageIds: string[]; branchId: string; banner: File; allowedPublicOrigin?: string;
+  packageIds: string[]; branchId: string; banner: File; officialTemplate?: boolean;
 }) {
   const { config, identity } = input;
   const brand = config.brands.find(b => b.id === input.brandId && b.slug === "gos-beauty");
@@ -109,7 +138,7 @@ export async function createPartnerPromotionDraft(input: {
     template = await getLandingPageEditorState(identity.templatePageId);
     const templateForm = config.forms.find(f => f.id === template?.page.formId);
     if (!template?.canPersist || template.page.brandId !== brand.id || template.page.treatmentId !== treatment.id
-      || !templateForm || isPartnerToken(templateForm.publicFormToken) || template.page.status === "archived")
+      || template.page.templateName !== GOS_SHARED_TEMPLATE || !templateForm || isPartnerToken(templateForm.publicFormToken) || template.page.status === "archived")
       throw new Error("共用素材模板必須屬於相同品牌及療程。");
   }
   const safeName = identity.kind.toUpperCase() + " · " + identity.displayName + " · " + treatment.name;
@@ -119,45 +148,53 @@ export async function createPartnerPromotionDraft(input: {
     packageSelectionMode: packageIds.length > 1 ? "customer_choice" : "fixed",
     packageIds, defaultBranchId: branch.id, branchIds: [branch.id],
     allowedDomains: [], placementKind: "landing_page", requestId: identity.promotionId,
-  });
+  }, { gosPartner: true });
   if (!form.ok) throw new Error(form.message);
-  const bannerUrl = await storePartnerBanner(brand.id, identity.promotionId, input.banner);
+  const banner = await decodePartnerBanner(identity.promotionId, input.banner);
+  const bannerUrl = banner.path;
+  const official = input.officialTemplate && getGosTreatmentSource(brand.slug, treatment.slug);
+  if (input.officialTemplate && (!official || template)) throw new Error("未能核實同一療程的 GOS 官網內容。");
+  const contentSections = template ? designatedTreatmentSections(getResolvedLandingPageContentSections(template.page), template.page.faqs)
+    : official ? gosOfficialTreatmentSections(brand.slug, treatment.slug) : [];
   const pageTitle = "GOS Beauty · " + (identity.showPartnerName ? identity.displayName + " 專屬優惠 · " : "專屬優惠 · ") + treatment.name;
   const content: LandingPageContent = {
-    templateName: "gos-partner-offer-v1", testingStatus: "ready_for_testing",
+    templateName: gosPartnerTemplate, testingStatus: "ready_for_testing",
     heroTitle: treatment.name, heroSubtitle: "專屬體驗優惠，登記後由 GOS Beauty 團隊確認預約及付款安排。",
     offerBadge: identity.showPartnerName ? identity.displayName + " 專屬優惠" : "專屬體驗優惠",
     offerHeadline: "選擇心水體驗優惠", offerBody: treatment.description || "了解療程及預約安排。",
     ctaText: "立即登記預約", secondaryCtaText: "", painPoints: [], benefits: [], trustItems: [], sections: [],
-    processSteps: template?.page.processSteps ?? [], contentSections: approvedSharedSections(template), faqs: [],
+    processSteps: [], contentSections, faqs: [],
   };
   const imageAssets: LandingPageImageAssets = {
     heroImageUrl: bannerUrl, mobileHeroImageUrl: bannerUrl, offerImageUrl: "",
-    treatmentImageUrl: template?.page.treatmentImageUrl ?? "",
-    processImage1Url: template?.page.processImage1Url ?? "", processImage2Url: template?.page.processImage2Url ?? "",
-    processImage3Url: template?.page.processImage3Url ?? "", processImage4Url: template?.page.processImage4Url ?? "",
-    processImage5Url: template?.page.processImage5Url ?? "", processImage6Url: template?.page.processImage6Url ?? "",
-    trustImageUrl: template?.page.trustImageUrl ?? "",
+    treatmentImageUrl: "", processImage1Url: "", processImage2Url: "", processImage3Url: "",
+    processImage4Url: "", processImage5Url: "", processImage6Url: "", trustImageUrl: "",
   };
   const slug = "gos-partner-" + identity.promotionId.replace(/-/g, "");
-  const publicOrigin = input.allowedPublicOrigin || getPublicBaseUrl();
   // Retain the normal form's verified brand redirect and package/branch constraints.
   const payload = { brand_id: brand.id, form: { ...form.payload, token_base: partnerTokenBase(identity.kind) },
-    page: { title: pageTitle.slice(0,200), slug, content_json: { ...content, partner_offer_v1: identity }, image_assets_json: imageAssets } };
+    page: { title: pageTitle.slice(0,200), slug, content_json: { ...content, ...(official ? { treatment_source: { url: official.url, version: official.version } } : {}), partner_offer_v1: identity }, image_assets_json: imageAssets } };
   const { data, error } = await createSupabaseAdminClient().rpc("create_acquisition_assets_v1", { p_request_id: identity.promotionId, p_payload: payload });
   const record = parsePartnerReceipt(identity.promotionId, data);
   if (error || !record) throw new Error("未能確認合作登記頁草稿；請用相同資料重試，不要重複建立。");
-  return { record, draftUrl: publicOrigin.replace(/\/+$/, "") + "/lp/" + slug };
+  try {
+    await uploadAcceptedBanner(record, banner);
+  } catch (error) {
+    const message = error instanceof Error && /[㐀-鿿]/.test(error.message)
+      ? error.message : "草稿已儲存，可在草稿內重新上載同一張 Banner。";
+    throw new PartnerBannerPendingError(record.pageId, message);
+  }
+  return { record };
 }
 export async function canReadPartnerMedia(record: PartnerRecord, path: string, allowDraft: boolean) {
-  if (!isPartnerMediaPath(path)) return false;
+  if (!isPartnerMediaPath(path) || !path.startsWith("/lp/partner-media/" + record.identity.promotionId + "/")) return false;
   const row = await readPartnerPage(record);
-  if (!row) return false;
+  if (!row || row.status === "archived") return false;
   if (row.status === "published") {
     const page = await getPublishedLandingPageBySlug(row.slug);
-    if (page?.formId === record.formId && (page.heroImageUrl === path || page.mobileHeroImageUrl === path)) return true;
+    if (page?.formId === record.formId && page.brandId === record.brandId && (page.heroImageUrl === path || page.mobileHeroImageUrl === path)) return true;
   }
   if (!allowDraft) return false;
   const editor = await getLandingPageEditorState(record.pageId);
-  return Boolean(editor?.canPersist && editor.page.formId === record.formId && (editor.page.heroImageUrl === path || editor.page.mobileHeroImageUrl === path));
+  return Boolean(editor?.canPersist && editor.page.brandId === record.brandId && editor.page.formId === record.formId && (editor.page.heroImageUrl === path || editor.page.mobileHeroImageUrl === path));
 }

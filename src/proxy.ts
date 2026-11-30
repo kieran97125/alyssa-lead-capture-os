@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getGosPartnerOrigin, gosBrandIcon, gosWebsite } from "@/lib/acquisition/gosPartnerBrand";
 import {
   PUBLIC_ATTRIBUTION_COOKIE_MAX_AGE_SECONDS,
   PUBLIC_ATTRIBUTION_COOKIE_NAME,
@@ -190,6 +191,18 @@ function redirectToLogin(request: NextRequest, error?: string, authResponse?: Ne
 }
 
 export async function proxy(request: NextRequest) {
+  const gosOrigin = getGosPartnerOrigin();
+  if (gosOrigin && getRequestHostname(request) === new URL(gosOrigin).hostname) {
+    const path = request.nextUrl.pathname;
+    if (path === "/") return NextResponse.redirect(gosWebsite);
+    if (["/favicon.ico", "/icon.svg", "/apple-icon.png"].includes(path)) {
+      return NextResponse.redirect(new URL(gosBrandIcon, gosOrigin));
+    }
+    if (path === "/manifest.webmanifest") return new NextResponse(null, { status: 404 });
+    const isRegistrationRoute = path.startsWith("/lp/") || path.startsWith("/api/public/") ||
+      path.startsWith("/legal/gos-beauty/");
+    if (!isRegistrationRoute) return new NextResponse(null, { status: 404 });
+  }
   const publicAttributionCookieValue = getPublicLpAttributionCookieValue(request);
   const publicLpRedirect = redirectLegacyPublicLandingPageSlug(request);
   if (publicLpRedirect) {
@@ -300,6 +313,7 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
+    "/favicon.ico", "/icon.svg", "/apple-icon.png", "/manifest.webmanifest",
     "/((?!_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|.*\\..*).*)",
   ],
 };

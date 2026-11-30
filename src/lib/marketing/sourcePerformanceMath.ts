@@ -76,6 +76,8 @@ export function classifyFunnelSpendType(input: {
   sourceLabel: string | null | undefined;
   campaignLabel: string | null | undefined;
 }): SpendType {
+  // Partner names may contain platform names. The dedicated referral is not a media buy.
+  if (/^Partner \/ (?:GUEST|KOC|KOL)$/.test(input.sourceLabel ?? "")) return "legacy_unclassified";
   const source = normalized(input.sourceLabel);
   const campaign = normalized(input.campaignLabel);
   const joined = `${source} ${campaign}`;

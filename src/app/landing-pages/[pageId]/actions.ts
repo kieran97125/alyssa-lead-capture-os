@@ -352,7 +352,8 @@ function parseEditorForm(formData: FormData): {
 
   const suppliedUrls = [...formData.entries()].filter(([key, value]) =>
     (key.endsWith("ImageUrl") || key.endsWith("ImageUrls") || key.endsWith("CtaUrls")) && String(value).trim());
-  for (const [, value] of suppliedUrls) {
+  for (const [key, value] of suppliedUrls) {
+    if ((key === "heroImageUrl" || key === "mobileHeroImageUrl") && isPartnerMediaPath(value)) continue;
     try { const url = new URL(String(value).trim()); if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error(); }
     catch { return { title, slug, formId, content, imageAssets: {} as LandingPageImageAssets, error: "圖片及按鈕連結請使用完整的 https 網址。" }; }
   }

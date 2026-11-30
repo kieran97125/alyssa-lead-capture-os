@@ -7,7 +7,7 @@ import {
   getGoogleSheetsOAuthStatus,
 } from "@/lib/integrations/googleSheetsOAuth";
 import {
-  alignLeadRowToDestinationHeaders,
+  alignLeadRowToDestinationHeaders, canonicalLeadSheetHeader,
   type GoogleSheetsLeadWebhookPayload,
 } from "@/lib/integrations/googleSheetsLeadSync";
 import {
@@ -630,6 +630,16 @@ export async function deliverCapturedLeadToNativeSheet(input: {
       const phoneBody = await googleJson(`${base}/values/${encodeURIComponent(`${quoteSheetName(target.tabName)}!${phoneColumn}${row}:${phoneColumn}${row}`)}?valueRenderOption=UNFORMATTED_VALUE`);
       const foundPhone = String((phoneBody.values as unknown[][] | undefined)?.[0]?.[0] ?? "");
       if (normalizePhone(foundPhone).replace(/^\+/, "") !== normalizePhone(payload.phone).replace(/^\+/, "")) return { status: "blocked", code: "destination_identity_phone_mismatch", target };
+      if (payload.source?.startsWith("Partner / ")) {
+        const campaignIndex = headers.findIndex(header => canonicalLeadSheetHeader(header) === canonicalLeadSheetHeader("Campaign / 廣告"));
+        if (campaignIndex < 0) return { status: "blocked", code: "destination_partner_campaign_missing", target };
+        const column = columnFromIndex(campaignIndex);
+        const cell = `${quoteSheetName(target.tabName)}!${column}${row}`;
+        const body = await googleJson(`${base}/values/${encodeURIComponent(cell)}?valueRenderOption=UNFORMATTED_VALUE`);
+        if ((body.values as unknown[][] | undefined)?.[0]?.[0] !== payload.campaignAd) {
+          return { status: "blocked", code: "destination_partner_campaign_mismatch", target };
+        }
+      }
       return { status: "delivered", code: "sheet_delivery_reconciled", target, updatedRange: `${quoteSheetName(target.tabName)}!A${row}:${columnFromIndex(headers.length - 1)}${row}` };
     }
     if (input.reconcileOnly) return { status: "uncertain", code: "sheet_append_not_confirmed", target };

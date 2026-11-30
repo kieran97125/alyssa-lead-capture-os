@@ -1,5 +1,7 @@
 import "server-only";
 
+import { getGosPartnerOrigin } from "@/lib/acquisition/gosPartnerBrand";
+import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
 import { unstable_cache } from "next/cache";
 import {
   alyssaBranches,
@@ -64,7 +66,7 @@ function publicFormRecord(form: PublicRecord): PublicRecord {
   return {
     id: form.id,
     public_form_token: form.public_form_token,
-    allowed_domains: form.allowed_domains,
+    allowed_domains: isPartnerToken(form.public_form_token) ? [getGosPartnerOrigin()].filter(Boolean) : form.allowed_domains,
     default_treatment_id: form.default_treatment_id,
     default_package_id: form.default_package_id,
     package_selection_mode: form.package_selection_mode,

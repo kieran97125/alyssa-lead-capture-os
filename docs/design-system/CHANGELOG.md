@@ -1,3 +1,7 @@
+## 2026-11-30 — GOS partner registration
+
+The GOS public registration hero displays the brand’s approved wordmark and the promotion’s uncropped banner. A mobile picture source can be selected independently. The offer, branch and registration anchor remain keyboard-accessible. The supplied studio photo is used only as a Storybook example. The protected preview and public page share the same presentation. Roll back the partner-specific presentation and link changes together; retain existing capture identities and historic receipts.
+
 ## 2026-11-30 — Meta traffic in daily spend
 
 Both daily spend entry modes offer a dedicated Meta traffic field. The daily report and Excel export use the same channel labels and order. Coverage for dates before the new field follows the original reporting rule. The source-performance and export tests check channel selection, independent totals and historical coverage. Any rollback must keep existing traffic rows readable and included in totals.

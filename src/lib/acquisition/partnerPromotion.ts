@@ -32,6 +32,12 @@ export function readPartnerIdentity(value: unknown): PartnerIdentity | null {
   return { version: 1, promotionId: v.promotionId, partnerId: v.partnerId, kind: v.kind,
     displayName: v.displayName, showPartnerName: v.showPartnerName, templatePageId: v.templatePageId };
 }
+/** Reserved for a server-verified form. An ordinary UTM cannot mint a referral. */
+export function usesPartnerCampaignNamespace(label: string) { return /^GOSPARTNER-/i.test(label.trim()); }
+export function sheetPartnerKind(label: string): PartnerKind | null {
+  const kind = /^GOSPARTNER-[0-9a-f]{32} · (GUEST|KOC|KOL) · .+$/.exec(label)?.[1]?.toLowerCase();
+  return isPartnerKind(kind) ? kind : null;
+}
 export function partnerCampaignMarker(promotionId: string) { return "GOSPARTNER-" + promotionId.replace(/-/g, ""); }
 export function partnerCampaignLabel(identity: PartnerIdentity) {
   return partnerCampaignMarker(identity.promotionId) + " · " + identity.kind.toUpperCase() + " · " + identity.displayName;

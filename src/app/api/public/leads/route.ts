@@ -27,8 +27,9 @@ import {
 } from "@/lib/legal/consent";
 import { buildSubmittedSuccessRedirectUrl } from "@/lib/data/brandDefaults";
 import { buildGoogleSheetsLeadPayload } from "@/lib/integrations/googleSheetsLeadSync";
+import { getGosPartnerOrigin } from "@/lib/acquisition/gosPartnerBrand";
 import { resolvePartnerCapture } from "@/lib/data/partnerPromotionStore";
-import { partnerCampaignLabel, type PartnerIdentity } from "@/lib/acquisition/partnerPromotion";
+import type { PartnerIdentity } from "@/lib/acquisition/partnerPromotion";
 import { INVALID_EMAIL_MESSAGE, isValidRegistrationEmail, REQUIRED_EMAIL_MESSAGE, requiresRegistrationEmail } from "@/lib/capture/registrationEmail";
 import { normalizedSubmissionId, persistPublicCapture, PublicCaptureError, publicCaptureRequestHash, readPublicCaptureReceipt, type CaptureResponse } from "@/lib/capture/publicCapture";
 import { processPublicLeadDeliveries } from "@/lib/capture/leadDelivery";
@@ -1140,7 +1141,9 @@ export async function POST(request: NextRequest) {
   catch { return rejectPublicSubmit(request, 403, "partner_page_unavailable", "請使用有效的專屬優惠登記頁。", { formToken, normalizedPhone }); }
 
   const currentPageUrl = preferredPageUrl(submittedTouch);
-  const allowedDomains = (form.allowed_domains ?? []) as string[];
+  const allowedDomains = partnerIdentity
+    ? [getGosPartnerOrigin()!] // resolvePartnerCapture has already required this configured origin.
+    : (form.allowed_domains ?? []) as string[];
   const originValidation = getOriginValidation(allowedDomains, [
     request.headers.get("origin"),
     request.headers.get("referer"),
@@ -1372,14 +1375,8 @@ export async function POST(request: NextRequest) {
       customerName, phone: normalizedPhone, email, brandName: brandRecord?.name || "",
       formName: form.form_name || "", treatmentName: treatmentRecord.name || "",
       packageName: packageRecord.name || "", price: packageDisplayPrice, branchName: branchRecord.name || "",
-      appointmentDate, appointmentTime, pageUrl: currentPageUrl, touch: submittedTouch,
+      appointmentDate, appointmentTime, pageUrl: currentPageUrl, touch: submittedTouch, partnerIdentity,
     });
-    if (partnerIdentity) {
-      sheetPayload.source = "Partner / " + partnerIdentity.kind.toUpperCase();
-      sheetPayload.campaignAd = partnerCampaignLabel(partnerIdentity);
-      const campaignIndex = sheetPayload.headers.indexOf("Campaign / 廣告");
-      if (campaignIndex >= 0) sheetPayload.rowValues[campaignIndex] = sheetPayload.campaignAd;
-    }
     // The projection contains display fields only, never webhook secrets/access tokens.
     sheetPayload.secret = "";
     captured = await persistPublicCapture({

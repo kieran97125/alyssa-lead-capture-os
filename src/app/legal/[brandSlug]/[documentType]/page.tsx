@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { gosPartnerMetadata, gosWebsite } from "@/lib/acquisition/gosPartnerBrand";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import {
@@ -167,6 +168,7 @@ export async function generateMetadata({
   const profile = resolveLegalBrandDisplay(brandSlug);
   const label = isDocumentType(documentType) ? documentLabels[documentType] : "法律文件";
 
+  if (brandSlug === "gos-beauty") return gosPartnerMetadata(`${label} | ${profile.brandName}`, `${profile.brandName} ${label}`);
   return {
     title: `${label} | ${profile.brandName}`,
     description: `${profile.brandName} ${label}`,
@@ -228,7 +230,7 @@ export default async function LegalDocumentPage({
 
         <div className="mt-8 flex flex-wrap gap-3">
           <Link
-            href="/"
+            href={brandSlug === "gos-beauty" ? gosWebsite : "/"}
             className="rounded-full bg-[#5a2348] px-5 py-3 text-sm font-bold text-white"
           >
             返回首頁

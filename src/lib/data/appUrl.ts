@@ -1,3 +1,4 @@
+import { getGosPartnerUrl, gosPartnerTemplate } from "@/lib/acquisition/gosPartnerBrand";
 function cleanBaseUrl(value: string | undefined) {
   const cleaned = value?.trim().replace(/\/+$/, "");
   return cleaned || null;
@@ -39,6 +40,10 @@ export function getAdminPathUrl(path: string) {
 
 export function getPublicLandingPageUrl(slug: string) {
   return getPublicPathUrl(`/lp/${slug}`);
+}
+
+export function getCampaignLandingPageUrl(slug: string, templateName: string) {
+  return templateName === gosPartnerTemplate ? getGosPartnerUrl(slug) : getPublicLandingPageUrl(slug);
 }
 
 export function getPublicEmbedPreviewUrl(formToken: string) {

@@ -1,3 +1,5 @@
+import { getGosPartnerOrigin, gosPartnerTemplate } from "@/lib/acquisition/gosPartnerBrand";
+import { isPartnerToken, parsePartnerToken, isPartnerMediaPath } from "@/lib/acquisition/partnerPromotion";
 import { prepareManagedFormPayload, type ManagedFormInput } from "@/lib/data/formManagement";
 import {
   alyssaLandingPages,
@@ -1007,6 +1009,25 @@ function landingCommandMessage(error: { message?: string; code?: string } | null
   return "暫時未能儲存，內容未有變更，請稍後再試。";
 }
 
+/** Check both sides of a proposed form reassignment against the original creation receipt. */
+async function checkPageFormBinding(pageId: string | null, previousFormId: string | null, formId: string, brandId: string | null) {
+  const ids = [...new Set([previousFormId, formId].filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return { ok: true as const, record: null };
+  const { data, error } = await createSupabaseAdminClient().from("forms")
+    .select("id,public_form_token").in("id", ids).eq("brand_id", brandId);
+  if (error || !data || data.length !== ids.length) throw new LandingPageReadError();
+  const partner = data.find(form => isPartnerToken(form.public_form_token));
+  if (!partner) return { ok: true as const, record: null };
+  const token = parsePartnerToken(partner.public_form_token);
+  const { readPartnerRecord } = await import("@/lib/data/partnerPromotionStore");
+  const record = token ? await readPartnerRecord(token.promotionId) : null;
+  if (!record || record.pageId !== pageId || record.brandId !== brandId || record.formToken !== partner.public_form_token ||
+    record.formId !== formId || previousFormId !== formId) {
+    return { ok: false as const, message: "合作登記頁只可使用建立時綁定的表格。請在合作優惠管理這個方案。" };
+  }
+  return { ok: true as const, record };
+}
+
 async function mutateLandingPage(operation: LandingPageOperation, pageId: string | null, payload: Record<string, unknown>, meta: LandingPageDraftMeta = {}): Promise<LandingPageMutationResult> {
   try {
     if (!hasSupabaseAdminEnv() || isLandingPageFixtureMode()) return mutationFailure("目前未能儲存正式資料，請重新載入。");
@@ -1020,6 +1041,35 @@ async function mutateLandingPage(operation: LandingPageOperation, pageId: string
       return mutationFailure("頁面版本已更新，請重新載入後再儲存。");
     }
     if (!meta.requestId || !uuidPattern.test(meta.requestId)) return mutationFailure("請重新載入頁面後再試。");
+    if (operation === "create" || operation === "publish" || operation === "save" || operation === "delete") {
+      const latest = row && (!payload.form_id || !payload.image_assets_json) ? await latestEditorVersion(row) : null;
+      const formId = String(payload.form_id || latest?.metadata_json?.form_id || row?.form_id || "");
+      const binding = await checkPageFormBinding(row?.id ?? null, row?.form_id ?? null, formId, brandId);
+      if (!binding.ok) return mutationFailure(binding.message);
+      if (binding.record) {
+        if (operation === "delete") return mutationFailure("請封存合作頁，以保留原有連結及登記紀錄。");
+        if (operation === "publish" && !getGosPartnerOrigin()) return mutationFailure("請先接駁 GOS Beauty 專屬登記網域。草稿可以繼續編輯及預覽。");
+        const identity = binding.record.identity;
+        const document = (payload.content_json || latest?.content_json || row?.content_json || {}) as Record<string, unknown>;
+        const source = latest?.content_json?.treatment_source ?? row?.content_json?.treatment_source;
+        payload.content_json = { ...document, templateName: gosPartnerTemplate, partner_offer_v1: identity,
+          ...(source ? { treatment_source: source } : {}) };
+        const images = (payload.image_assets_json || latest?.image_assets_json || row?.image_assets_json || {}) as Record<string, unknown>;
+        if (operation === "publish" && !images.heroImageUrl && !images.mobileHeroImageUrl) {
+          return mutationFailure("請為合作頁加入專屬 Banner，再發佈。");
+        }
+        for (const path of new Set([images.heroImageUrl, images.mobileHeroImageUrl])) {
+          if (!isPartnerMediaPath(path)) continue;
+          if (!path.startsWith("/lp/partner-media/" + identity.promotionId + "/")) return mutationFailure("請使用這個合作頁自己的 Banner。");
+          if (operation === "publish") {
+            const { partnerBannerIsAvailable } = await import("@/lib/data/partnerPromotionStore");
+            if (!await partnerBannerIsAvailable(binding.record.brandId, identity.promotionId, path)) {
+              return mutationFailure("專屬 Banner 未成功儲存。請返回建立畫面重試上載。");
+            }
+          }
+        }
+      }
+    }
     const { data, error } = await createSupabaseAdminClient().rpc("mutate_landing_page_v1", {
       p_operation: operation, p_page_id: row?.id ?? null,
       p_expected_revision: operation === "create" ? null : meta.expectedRevision,
@@ -1111,6 +1161,10 @@ export async function createAcquisitionAssets(input: CreateAcquisitionAssetsInpu
       if (!prepared.ok) return fail(prepared.message);
       formPayload = prepared.payload as unknown as Record<string, unknown>;
     } else if (!input.existingFormId || !uuidPattern.test(input.existingFormId)) return fail("請選擇登記表格。");
+    if (!input.form && input.existingFormId) {
+      const binding = await checkPageFormBinding(null, null, input.existingFormId, input.brandId);
+      if (!binding.ok) return fail(binding.message);
+    }
     if (input.form && input.form.brandId !== input.brandId) return fail("登記表格與品牌不相符。");
     const payload = { brand_id: input.brandId, ...(formPayload ? { form: formPayload } : { existing_form_id: input.existingFormId }),
       ...(input.page ? { page: initialPageDocument(input.page) } : {}) };

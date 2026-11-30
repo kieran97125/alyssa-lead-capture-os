@@ -1,5 +1,6 @@
 "use client";
 
+import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -59,7 +60,7 @@ export function AcquisitionCreationForm({ config, initialBrandId, initialMode, a
   const activeTreatmentIds = new Set(treatments.map(item => item.id));
   const choiceOffers = config.packages.filter(item => activeTreatmentIds.has(item.treatmentId) && item.status === "active");
   const branches = config.branches.filter(item => item.brandId === values.brandId && item.status === "active");
-  const reusable = config.forms.filter(item => item.brandId === values.brandId && item.status === "active");
+  const reusable = config.forms.filter(item => item.brandId === values.brandId && item.status === "active" && !isPartnerToken(item.publicFormToken));
   const selectedExisting = reusable.find(item => item.id === existingFormId);
 
   useEffect(() => { form.setValue("requestId", crypto.randomUUID()); }, [form]);

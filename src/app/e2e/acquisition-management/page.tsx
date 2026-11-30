@@ -1,3 +1,4 @@
+import { PartnerPromotionCreator } from "@/components/acquisition/PartnerPromotionCreator";
 import { notFound, redirect } from "next/navigation";
 import { AcquisitionCreationForm } from "@/components/acquisition/AcquisitionCreationForm";
 import { WixSetupPanel } from "@/components/acquisition/WixSetupPanel";
@@ -41,6 +42,24 @@ export default async function AcquisitionManagementFixture({ searchParams }: {
       id: "a3000000-0000-4000-8000-000000000004", name: "未選取的停用療程優惠" }],
     forms: acquisitionFixtureConfig.forms.map(item => item.id === fixtureIds.activeFormA ? { ...item, packageSelectionMode: "customer_choice" as const } : item),
   } : acquisitionFixtureConfig;
+  if (query.view === "partner") {
+    const catalogue = acquisitionFixtureConfig;
+    const treatments = catalogue.treatments.filter(t => t.brandId === fixtureIds.brandA);
+    return <main className="mx-auto max-w-4xl p-5"><h1 className="mb-4 text-2xl font-semibold">合作人專屬優惠</h1>
+      <PartnerPromotionCreator requestId="d1111111-1111-4111-8111-111111111111"
+        treatments={treatments.map(t => t.id === fixtureIds.face ? { ...t, slug: "strawberry-hydrating" } : t)}
+        packages={catalogue.packages.filter(p => treatments.some(t => t.id === p.treatmentId))}
+        branches={catalogue.branches.filter(b => b.brandId === fixtureIds.brandA && b.status === "active")}
+        templates={[]} partners={[]} action={async (_state, data) => {
+          "use server";
+          if (process.env.ALYSSA_E2E_FIXTURES !== "1") notFound();
+          const file = data.get("banner");
+          const fields = { kind: data.get("kind"), treatment: data.get("treatmentId"), offers: data.getAll("packageIds"),
+            template: data.get("templatePageId"), banner: file instanceof File ? { size: file.size, type: file.type } : null };
+          redirect("/e2e/acquisition-management?submitted=" + encodeURIComponent(JSON.stringify(fields)));
+        }} />
+    </main>;
+  }
   if (query.view === "preview") return <div data-testid="acquisition-preview-fixture">
     <LandingPageView page={acquisitionFixtureDraft} config={acquisitionFixtureConfig} preview />
   </div>;

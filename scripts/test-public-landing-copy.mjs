@@ -28,13 +28,14 @@ for (const originalPrice of [0, -1, "invalid", Infinity, null]) {
 }
 assert.ok(!JSON.stringify(copyModule.getPublicOfferCopy(base)).includes("首次"), "Generic renderer cannot assume new-customer eligibility");
 
+let requestHost = "public.example.test";
 let config;
 let page;
 const formRenders = [];
 const trackingRenders = [];
 const mocks = {
-  "next/headers": { cookies: async () => ({ get: () => undefined }), headers: async () => new Headers({ host: "public.example.test" }) },
-  "next/navigation": { notFound: () => { throw new Error("not_found"); } },
+  "next/headers": { cookies: async () => ({ get: () => undefined }), headers: async () => new Headers({ host: requestHost, "x-forwarded-proto": "https" }) },
+  "next/navigation": { redirect: url => { throw new Error("redirect:" + url); }, notFound: () => { throw new Error("not_found"); } },
   "@/components/alyssa/MetaPixelPageView": { MetaPixelPageView: () => { trackingRenders.push("pixel"); return React.createElement("span", { "data-tracking": "pixel" }); } },
   "@/components/alyssa/PublicLpAttributionCapture": { PublicLpAttributionCapture: () => { trackingRenders.push("attribution"); return React.createElement("span", { "data-tracking": "attribution" }); } },
   "@/components/alyssa/MotionReveal": { MotionReveal: ({ children }) => React.createElement("div", {}, children), MotionAnchor: ({ children, ...props }) => React.createElement("a", props, children) },
@@ -51,8 +52,11 @@ const mocks = {
   "@/lib/legal/consent": { IMAGE_REFERENCE_FOOTER_NOTE: "", getBrandLegalProfile: value => value, getLegalFooterLinks: () => [], getLegalFooterText: value => value.brandName },
   "@/lib/metaPixel/configuration": { resolveBrandPixelId: () => "123456789" },
   "@/lib/landingPages/publicCopy": copyModule,
+  "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
+  "@/lib/acquisition/partnerPromotion": load("src/lib/acquisition/partnerPromotion.ts"),
   "@/lib/acquisition/previewFormConfig": load("src/lib/acquisition/previewFormConfig.ts"),
 };
+mocks["@/components/acquisition/GosPartnerHero"] = load("src/components/acquisition/GosPartnerHero.tsx", mocks);
 const view = load("src/components/acquisition/LandingPageView.tsx", mocks);
 mocks["@/components/acquisition/LandingPageView"] = view;
 const route = load("src/app/lp/[slug]/page.tsx", mocks);
@@ -96,6 +100,47 @@ for (const [slug, name, promoPrice] of [["gos", "GOS Beauty", 888], ["ineffable"
 page = { ...page, heroTitle: "由團隊核准嘅標題", heroSubtitle: "核准介紹", offerBadge: "已核准現客優惠", ctaText: "了解更多" };
 const edited = renderToStaticMarkup(await route.default({ params: Promise.resolve({ slug: page.slug }) }));
 for (const text of [page.heroTitle, page.heroSubtitle, page.offerBadge, page.ctaText]) assert.ok(edited.includes(text), "Configured copy always takes precedence over neutral defaults");
+const branding = mocks["@/lib/acquisition/gosPartnerBrand"];
+for (const invalid of ["", "http://go.gosbeauty.com", "https://gosbeauty.com", "https://www.gosbeauty.com",
+  "https://go.beautytrialhk.com", "https://gosbeauty.com.example.com", "https://test@gos.gosbeauty.com",
+  "https://go.gosbeauty.com:4040", "https://go.gosbeauty.com/landing", "https://go.gosbeauty.com/?test=1"]) {
+  assert.equal(branding.getGosPartnerOrigin(invalid), null);
+}
+const previousOrigin = process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+try {
+  const routeProps = { params: Promise.resolve({ slug: page.slug }), searchParams: Promise.resolve({ utm_source: "mobile" }) };
+  const brandedOrigin = "https://register.gosbeauty.com";
+  process.env.GOS_PARTNER_PUBLIC_ORIGIN = brandedOrigin;
+  requestHost = new URL(brandedOrigin).host;
+  await assert.rejects(route.default(routeProps), /not_found/, "GOS hostname never presents an unrelated campaign");
+  page = { ...page, templateName: branding.gosPartnerTemplate, heroImageUrl: "/fixture-banner.webp", mobileHeroImageUrl: "/portrait.webp" };
+  config.brands[0] = { id: "b", name: branding.gosBrandName, slug: "gos-beauty" };
+  config.forms[0].publicFormToken = "gos-partner-registry-v1-koc-" + "a".repeat(32);
+  const html = renderToStaticMarkup(await route.default(routeProps));
+  assert.ok(html.includes(branding.gosBrandLogo) && html.includes("<picture ") && html.includes("/portrait.webp"));
+  assert.ok(!html.match(/beautytrial|Marketing OS|Alyssa|Ineffable/i), "Only GOS customer branding in rendered copy");
+  assert.ok(formRenders.at(-1).formToken === config.forms[0].publicFormToken);
+  const metadata = await route.generateMetadata(routeProps);
+  assert.equal(metadata.applicationName, "GOS Beauty");
+  assert.equal(metadata.alternates.canonical, brandedOrigin + "/lp/" + page.slug);
+  assert.equal(metadata.icons.apple, branding.gosBrandIcon);
+  assert.equal(metadata.openGraph.images[0].url, brandedOrigin + branding.gosBrandLogo);
+  page.heroImageUrl = "/lp/partner-media/a0000000-0000-4000-8000-000000000001/" + "a".repeat(64) + ".webp";
+  assert.equal((await route.generateMetadata(routeProps)).openGraph.images[0].url, brandedOrigin + page.heroImageUrl);
+  requestHost = "app.example.test";
+  await assert.rejects(route.default(routeProps), e => e.message === "redirect:" + brandedOrigin + "/lp/" + page.slug + "?utm_source=mobile");
+  delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+  assert.equal(branding.getGosPartnerUrl(page.slug), null);
+  await assert.rejects(route.default(routeProps), /not_found/, "No prospect link before owned domain is configured");
+  const preview = renderToStaticMarkup(React.createElement(view.LandingPageView, { page, config, preview: true }));
+  assert.ok(preview.includes(branding.gosBrandLogo) && !preview.includes("data-tracking="));
+  config.forms[0].publicFormToken = "ordinary";
+  assert.throws(() => renderToStaticMarkup(React.createElement(view.LandingPageView, { page, config, preview: true })), /not_found/);
+} finally {
+  if (previousOrigin === undefined) delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+  else process.env.GOS_PARTNER_PUBLIC_ORIGIN = previousOrigin;
+  requestHost = "public.example.test";
+}
 page = null;
 assert.equal((await route.generateMetadata({ params: Promise.resolve({ slug: "missing" }) })).description, "療程優惠及登記詳情");
 console.log("PASS: actual SSR landing route/shared view derives CTA, form heading, brand, price and location from four campaign contexts in both layouts; approved copy/neutral prices preserved; inert previews render the real offer with no tracking scripts/components.");

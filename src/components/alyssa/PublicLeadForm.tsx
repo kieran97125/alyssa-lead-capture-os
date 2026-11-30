@@ -940,6 +940,7 @@ function normalizeBrand(raw: Record<string, unknown>): BrandOption {
 }
 
 function getBrandDisplayOverride(brandSlug?: string | null): BrandOption | null {
+  if (brandSlug === "gos-beauty") return { id: "gos-brand-display", name: "GOS Beauty", slug: brandSlug };
   if (brandSlug === "ineffable" || brandSlug === "ineffable-beauty") {
     return {
       id: "ineffable-brand-display",
@@ -2038,7 +2039,7 @@ export function PublicLeadForm({
         <div className="box-border w-full max-w-full overflow-hidden rounded-none border-0 bg-transparent shadow-none sm:rounded-[30px] sm:border sm:border-[var(--public-border)] sm:bg-[var(--public-card)] sm:shadow-[0_24px_70px_rgba(216,91,163,0.14)]">
           <div className="p-0 sm:p-6">
             {configStatus === "loading" ? (
-              <FormLoadingSkeleton />
+              <FormLoadingSkeleton brandName={brandSlug === "gos-beauty" ? "GOS Beauty" : undefined} />
             ) : (
               <Notice tone="warning" title="表格暫時未能載入">
                 <p>表格暫時未能載入，請稍後再試。</p>
@@ -2703,11 +2704,11 @@ function Notice({
   );
 }
 
-function FormLoadingSkeleton() {
+function FormLoadingSkeleton({ brandName = "Marketing OS" }: { brandName?: string }) {
   return (
     <section className="box-border w-full max-w-full rounded-[14px] border border-[#f3e5ec] bg-white p-3 text-left sm:rounded-[22px] sm:p-4">
       <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#d85ba3]">
-        Marketing OS
+        {brandName}
       </p>
       <h2 className="mt-2 text-base font-bold text-[#5a2348]">
         表格載入中...
