@@ -697,7 +697,7 @@ export default async function PeriodComparisonPage({
               <article>
                 <strong>廣告費</strong>
                 <p>
-                  系統按來源加總廣告費（包括 Meta 流量），再計算 CPL／CPA。
+                  以系統廣告費帳簿為準，按來源加總廣告費（包括 Meta 流量），再計算 CPL／CPA。
                 </p>
               </article>
               <article>

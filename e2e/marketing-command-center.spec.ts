@@ -1607,6 +1607,7 @@ test("Daily Overview records typed Meta Spend and shows daily plus cumulative KP
     "Meta · WhatsApp",
     "Meta · Lead Form",
     "Meta · Website Form",
+    "Meta 流量",
     "Google Ads",
   ]);
   await expect(page.getByText("舊資料 · 未分類", { exact: true }).first()).toBeVisible();
