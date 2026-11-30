@@ -11,6 +11,7 @@ import { getLandingPageList } from "@/lib/data/landingPageStore";
 import { listPartnerRecords } from "@/lib/data/partnerPromotionStore";
 import { getGosPartnerUrl } from "@/lib/acquisition/gosPartnerBrand";
 import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
+import { groupPartnerPromotions, type PartnerRollup } from "@/lib/acquisition/partnerRollup";
 import { canAccessInternalBrand, requireModuleAccess } from "@/lib/security/internalAccessServer";
 import { readPartnerPerformance } from "@/lib/data/partnerPerformanceStore";
 import { createPartnerPromotionAction } from "./actions";
@@ -31,17 +32,35 @@ export default async function PartnerPromotionsPage() {
   const treatmentIds = new Set(activeTreatments.map(t=>t.id));
   let records: Awaited<ReturnType<typeof listPartnerRecords>>;
   try { records = await listPartnerRecords(forms); } catch { return <main className="alyssa-shell"><AppNav/><section role="alert" className={panel}>合作頁身份記錄未能完整核實，暫停新增以免重複。</section></main>; }
-  const partners = [...new Map(records.map(r=>[r.identity.partnerId,{ id:r.identity.partnerId, kind:r.identity.kind, name:r.identity.displayName }])).values()];
   const templates = pages.pages.filter(p=>p.brandId===brand.id && p.status!=="archived" && p.templateName === GOS_SHARED_TEMPLATE && forms.some(f=>f.id===p.formId&&!isPartnerToken(f.publicFormToken)))
     .map(p=>({id:p.id,treatmentId:p.treatmentId,title:p.title}));
   const dashboardAccess = await requireModuleAccess("dashboard");
   const dashboard = dashboardAccess.allowed && canAccessInternalBrand(dashboardAccess.access, brand.id) && records.length
     ? await readPartnerPerformance(brand.id, records).catch(() => null) : null;
+  let grouped: PartnerRollup<(typeof records)[number]>[];
+  try { grouped = groupPartnerPromotions(records, dashboard?.totals); }
+  catch { return <main className="alyssa-shell"><AppNav/><section role="alert" className={panel}>合作人身份記錄有衝突，未能安全匯總成效。請聯絡管理員核對。</section></main>; }
+  const partners = grouped.map(group => ({ id: group.partnerId, kind: group.kind, name: group.name }));
   return <main className="alyssa-shell"><AppNav/><div className="mx-auto grid max-w-7xl gap-6 px-4 py-7 sm:px-6">
-    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold tracking-widest text-system-muted-foreground">GOS BEAUTY · PARTNER OFFERS</p><h1 className="mt-2 text-3xl font-semibold text-system-foreground">合作人專屬優惠</h1><p className="mt-2 text-sm text-system-muted-foreground">共用療程素材、獨立登記身份及成效。無優惠碼，唔需要建立 Wix 網頁。</p></div><SystemButton variant="outline" nativeButton={false} render={<Link href="/campaigns"/>}>返回推廣管理</SystemButton></header>
-    <section className={panel}><h2 className="text-lg font-semibold">合作頁及成效</h2>
+    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold tracking-widest text-system-muted-foreground">GOS BEAUTY · AFFILIATE MANAGEMENT</p><h1 className="mt-2 text-3xl font-semibold text-system-foreground">合作人營銷管理</h1><p className="mt-2 text-sm text-system-muted-foreground">Affiliate Management System · 管理 Guest、KOC、KOL 及專屬優惠；按合作人匯總 Lead／Book／Show。</p></div><SystemButton variant="outline" nativeButton={false} render={<Link href="/campaigns"/>}>返回推廣管理</SystemButton></header>
+    <section className={panel}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">合作人成效總覽</h2><p className="mt-1 text-sm text-system-muted-foreground">{grouped.length} 位合作人 · {grouped.reduce((sum, group) => sum + group.records.length, 0)} 個優惠（包括已封存）</p></div><a href="#create-partner-offer" className="text-sm font-semibold text-system-primary underline underline-offset-4">新增專屬優惠</a></div>
       <p className="mt-2 text-xs text-system-muted-foreground">{dashboard ? `${dashboard.startDate} 至 ${dashboard.endDate} · 已核實專屬頁登記及 Lead Sheet 首次來源。快照時間 ${new Date(dashboard.loadedAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong" })}（香港時間）。` : records.length ? "暫未能核對登記及 Lead Sheet 成效。" : "建立合作頁後可查看登記、預約及到店數字。"}</p>
-      <div className="mt-4 grid gap-3">{records.map(record=>{
+      <p className="mt-2 text-xs text-system-muted-foreground">每位合作人的數字包括所有優惠及已封存優惠；同一客人按現有 GOS Lead Sheet 首次來源歸因，不重新計算登記次數。未核對的數字獨立列示。</p>
+      <div className="mt-4 grid gap-4">{grouped.map(group => (
+        <article key={group.key} className="min-w-0 rounded-[var(--radius-card)] border border-system-border p-4 sm:p-5" data-testid="partner-rollup">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="min-w-0 break-words text-base font-semibold">{group.kind.toUpperCase()} · {group.name}</h3>
+            <span className="text-xs text-system-muted-foreground">{group.records.length} 個優惠</span>
+          </div>
+          <dl className="mt-4 grid grid-cols-3 gap-3 border-y border-system-border py-3">
+            {([{ label: "Lead", value: group.totals?.leads }, { label: "Book", value: group.totals?.bookings }, { label: "Show", value: group.totals?.shows }]).map(metric => (
+              <div key={metric.label} className="min-w-0"><dt className="text-xs font-medium text-system-muted-foreground">{metric.label}</dt><dd className="mt-1 text-2xl font-semibold tabular-nums">{metric.value ?? "—"}</dd></div>
+            ))}
+          </dl>
+          {group.totals ? ((group.totals.awaitingSheet > 0 || group.totals.unverified > 0) && <p className="mt-2 text-xs text-system-muted-foreground">待同步或更新快照 {group.totals.awaitingSheet} · 首次來源待核對 {group.totals.unverified}</p>) : <p className="mt-2 text-xs text-system-muted-foreground">未能核實全部優惠數字，不顯示不完整的合計。</p>}
+          <details className="mt-4">
+            <summary className="cursor-pointer text-sm font-semibold text-system-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-system-ring">查看 {group.records.length} 個優惠及專屬連結</summary>
+            <div className="mt-3 grid gap-3">{group.records.map(record=>{
         const page=pages.pages.find(p=>p.id===record.pageId && p.formId===record.formId && p.brandId===brand.id);
         const form=forms.find(f=>f.id===record.formId);
         const totals = dashboard?.totals.get(record.identity.promotionId);
@@ -53,12 +72,12 @@ export default async function PartnerPromotionsPage() {
         else if (form.status !== "active") state = "表格已停用";
         else if (published) state = shareUrl ? "已發佈" : "待接駁 GOS Beauty 網域";
         const treatment = config.treatments.find(t => t.id === page?.treatmentId);
-        return <article key={record.identity.promotionId} className="grid gap-2 rounded-[var(--radius-card)] border border-system-border p-4">
+        return <section key={record.identity.promotionId} className="grid min-w-0 gap-2 rounded-[var(--radius-card)] border border-system-border p-4" data-testid="partner-promotion-detail">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <strong>{record.identity.kind.toUpperCase()} · {record.identity.displayName}</strong>
+            <strong className="min-w-0 break-words">{page?.title || form?.formName || treatment?.name || "優惠待核對"}</strong>
             <span className="text-xs text-system-muted-foreground">{state}</span>
           </div>
-          {treatment && <p className="text-sm font-medium">{treatment.name}</p>}
+          {treatment && <p className="text-sm text-system-muted-foreground">{treatment.name}</p>}
           <p className="text-sm text-system-muted-foreground">Lead {totals?.leads ?? "—"} · Book {totals?.bookings ?? "—"} · Show {totals?.shows ?? "—"}</p>
           {totals && (totals.awaitingSheet > 0 || totals.unverified > 0) &&
             <p className="text-xs text-system-muted-foreground">待同步或更新快照 {totals.awaitingSheet} · 首次來源待核對 {totals.unverified}</p>}
@@ -70,9 +89,9 @@ export default async function PartnerPromotionsPage() {
             <CopyButton value={shareUrl} label="複製專屬登記連結" />
             <a className="break-all text-sm underline" href={shareUrl} target="_blank" rel="noreferrer">{shareUrl}</a>
           </div>}
-        </article>;
-      })}{!records.length&&<p className="text-sm text-system-muted-foreground">未建立合作人專屬優惠。</p>}</div>
+        </section>;
+      })}</div></details></article>))}{!grouped.length&&<p className="text-sm text-system-muted-foreground">未建立合作人專屬優惠。</p>}</div>
     </section>
-    <PartnerPromotionCreator requestId={randomUUID()} treatments={activeTreatments} packages={config.packages.filter(p=>treatmentIds.has(p.treatmentId)&&p.status==="active")} branches={config.branches.filter(b=>b.brandId===brand.id&&b.status==="active")} templates={templates} partners={partners} action={createPartnerPromotionAction}/>
+    <section id="create-partner-offer" className="grid gap-3 scroll-mt-6"><h2 className="text-xl font-semibold">建立合作人專屬優惠</h2><PartnerPromotionCreator requestId={randomUUID()} treatments={activeTreatments} packages={config.packages.filter(p=>treatmentIds.has(p.treatmentId)&&p.status==="active")} branches={config.branches.filter(b=>b.brandId===brand.id&&b.status==="active")} templates={templates} partners={partners} action={createPartnerPromotionAction}/></section>
   </div></main>;
 }
