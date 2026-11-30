@@ -1,0 +1,20 @@
+# GOS partner promotions — isolated draft, not released
+
+## Scope
+Guest, KOC and KOL use one GOS-branded registration framework with distinct, server-issued form identities. A partner can have multiple promotions. No public promo codes, manual retrospective attribution, commission payouts or 15% + 5% ledger in this delivery. Only a dedicated published page may use its partner form. Existing traffic UTMs remain in the source snapshot; the server writes a distinct campaign marker to the existing Lead Sheet delivery payload.
+
+The existing atomic acquisition operation receipt stores immutable partner / promotion identity and the initial form/page relationship. This is a reuse of the established accepted creation transaction; do not infer identity from a mutable form name, UTM or page title. Future settlement needs a dedicated partner account/promotion registry and audited receipt migration, trial and sales eligibility and refund ledger. No production database migration is included or applied.
+
+## Template and banner
+Use one ordinary GOS Landing Page draft as a shared treatment asset template, associated with the same real treatment; copy process steps and process/image-grid blocks, not previous promotion-specific CTA or price. No GOS master LP was found in the live catalogue during read-only audit. Import existing approved GOS Wix process images and FAQ once per treatment; the current creator copies process sections only. Until populated, no unrelated treatment image is substituted. Existing offer IDs are the authority; new partner-specific prices must be created as approved Offers before use.
+
+Upload a JPEG/PNG/WebP Banner (currently at most 700 KB) to a dedicated private Storage bucket. The asset is addressed by promotion UUID and SHA-256; read access checks a published page or a verified scoped staff member and exact banner association. Before release, provision the private bucket 'partner-promotion-assets' with a 700000 byte limit and image/jpeg, image/png, image/webp MIME types using the approved Supabase Storage provisioning workflow. No anonymous object policy, no public bucket, no writes during this review. Verify actual image decoding and file-size handling; orphan cleanup must be exact ownership/receipt based. Browser resize/compression and asset reuse editor UX remain open cards.
+
+## Release blockers / qualification
+- Full npm build, TypeScript, existing acquisition/capture contracts, Storybook and Playwright keyboard/accessibility/visual acceptance. Draft branch has Vercel Git deployment disabled. No main merge.
+- Provision private bucket in isolated environment first; test image access on draft, published and archived page, cross-brand denial, failed upload and idempotent retry. Reconcile orphan asset handling.
+- Verify GOS page mobile rendering, actual Logo and public metadata, price/options, mandatory email and booking rules, legal links, no BeautyTrial name in body. Domain still uses existing verified OS public host until a GOS subdomain is explicitly connected and form allowed domains are verified; no DNS modifications here.
+- Run synthetic controlled end-to-end acceptance in isolated environment: dedicated page only, ordinary forms unaffected, Sheet Campaign / 廣告 exact marker, existing lead identity/de-duplication, Lead/Book/Show from authoritative arrival registry, first-touch attribution, refunds and existing records unaffected.
+- Confirm Sheet source normalization preserves marker and reports partner rather than Meta/Google; verify saved snapshot freshness, pending deliveries and GOS account metrics. Do not declare a zero from unavailable data or use this draft for payouts.
+- Protect generic form/page edits and duplication against reassigning a dedicated partner form or stale offer metadata; review same-page publication relationship and archive handling. Add explicit shared template management/approval, FAQ review, publish check, and one-click copy link.
+- Existing foundation repair is a separate change. Do not automatically merge it or publish production. No packages added; reuse Zod/Playwright/Storybook/current design system.

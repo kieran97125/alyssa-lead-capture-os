@@ -8,6 +8,7 @@ import {
   type LandingPageMutationResult,
 } from "@/lib/data/landingPageStore";
 import { requireModuleAccess } from "@/lib/security/internalAccessServer";
+import { isPartnerMediaPath } from "@/lib/acquisition/partnerPromotion";
 import type {
   LandingPageContent,
   LandingPageContentSection,
@@ -34,6 +35,7 @@ function readOptionalUrl(formData: FormData, key: string) {
       .filter(Boolean)
       .at(-1) ?? "";
   if (!value) return "";
+  if (isPartnerMediaPath(value)) return value;
 
   try {
     const url = new URL(value);
