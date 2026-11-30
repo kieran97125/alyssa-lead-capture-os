@@ -288,14 +288,14 @@ try {
     try {const result=await request();assert.equal(result.status,201);assert.equal(persisted.length,before+1);}
     finally {scheduleFailure=false;}
   });
-  await test("only a dedicated page accepted by the server can add the referral; traffic attribution survives",async()=>{
-    const origin="https://draft.gosbeauty.com";
+  for (const origin of ["https://draft.gosbeauty.com", "https://go.beautytrialhk.com"]) await test("only a dedicated page accepted by the server can add the referral; traffic attribution survives on " + origin,async()=>{
     process.env.GOS_PARTNER_PUBLIC_ORIGIN=origin;
     const before=persisted.length;
     form.public_form_token=partnerFormToken;
     const body={...validBody,form_token:partnerFormToken,submitted_touch_json:{utm_source:"google",utm_medium:"cpc",utm_campaign:"search",current_page_url:origin+"/lp/"+partnerSlug}};
     try {
       assert.equal((await request(body,{origin,referer:origin+"/register"})).status,403);
+      assert.equal((await request(body,{origin,referer:origin+"/lp/ordinary-page"})).status,403);
       assert.equal((await request(body,{origin})).status,403);
       partnerPage.status="draft";
       assert.equal((await request(body,{origin,referer:origin+"/lp/"+partnerSlug})).status,403);

@@ -156,6 +156,19 @@ test("GOS branded origin blocks internal routes and preserves the ordinary host 
   assert.equal(ordinary.cookies.get("sb-synthetic-auth-token").value, "rotated");
 });
 
+test("Shared GOS registration host preserves ordinary public and admin route boundaries", async () => {
+  const origin = "https://go.beautytrialhk.com";
+  const baseline = proxyFixture({ authOutage: true });
+  const shared = proxyFixture({ gosOrigin: origin, authOutage: true });
+  for (const path of ["/", "/embed/ordinary-form", "/api/public/leads", "/manifest.webmanifest", "/legal/ineffable/privacy", "/dashboard", "/login", "/campaigns/partners", "/platform"]) {
+    const before = await baseline.proxy(new NextRequest(origin + path));
+    const after = await shared.proxy(new NextRequest(origin + path));
+    assert.equal(after.status, before.status, path);
+    assert.equal(after.headers.get("location"), before.headers.get("location"), path);
+    assert.equal(after.headers.get("x-middleware-next"), before.headers.get("x-middleware-next"), path);
+  }
+});
+
 test("Proxy auth/member outages redirect with preserved rotated cookies and sanitized next", async () => {
   for (const flags of [{ authOutage: true }, { memberOutage: true }]) {
     const { proxy } = proxyFixture(flags);

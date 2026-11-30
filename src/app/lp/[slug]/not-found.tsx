@@ -1,12 +1,12 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { getGosPartnerOrigin, gosBrandName, gosWebsite } from "@/lib/acquisition/gosPartnerBrand";
+import { getGosPartnerOrigin, gosBrandName, gosWebsite, gosSharedRegistrationOrigin } from "@/lib/acquisition/gosPartnerBrand";
 
 export default async function LandingPageNotFound() {
   const header = await headers();
   const host = (header.get("x-forwarded-host") || header.get("host") || "").split(",")[0].trim().toLowerCase();
   const origin = getGosPartnerOrigin();
-  const isGos = origin && new URL(origin).host === host;
+  const isGos = origin && origin !== gosSharedRegistrationOrigin && new URL(origin).host === host;
   return (
     <main className="min-h-screen bg-[#fff9f3] px-5 py-16 text-[#321428]">
       <section className="mx-auto max-w-xl rounded-[28px] border border-[#ead9cf] bg-white/90 p-8 text-center shadow-[0_24px_70px_rgba(90,35,72,0.1)]">

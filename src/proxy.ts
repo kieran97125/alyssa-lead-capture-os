@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getGosPartnerOrigin, gosBrandIcon, gosWebsite } from "@/lib/acquisition/gosPartnerBrand";
+import { getGosPartnerOrigin, gosBrandIcon, gosWebsite, gosSharedRegistrationOrigin } from "@/lib/acquisition/gosPartnerBrand";
 import {
   PUBLIC_ATTRIBUTION_COOKIE_MAX_AGE_SECONDS,
   PUBLIC_ATTRIBUTION_COOKIE_NAME,
@@ -192,7 +192,8 @@ function redirectToLogin(request: NextRequest, error?: string, authResponse?: Ne
 
 export async function proxy(request: NextRequest) {
   const gosOrigin = getGosPartnerOrigin();
-  if (gosOrigin && getRequestHostname(request) === new URL(gosOrigin).hostname) {
+  // Host-wide isolation applies only to a dedicated GOS subdomain, never the shared registration host.
+  if (gosOrigin && gosOrigin !== gosSharedRegistrationOrigin && getRequestHostname(request) === new URL(gosOrigin).hostname) {
     const path = request.nextUrl.pathname;
     if (path === "/") return NextResponse.redirect(gosWebsite);
     if (["/favicon.ico", "/icon.svg", "/apple-icon.png"].includes(path)) {

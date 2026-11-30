@@ -5,15 +5,16 @@ export const gosBrandName = "GOS Beauty";
 export const gosBrandLogo = "/report-assets/brands/gos-beauty.png";
 export const gosBrandIcon = "/gos-beauty/registration-icon.png";
 export const gosWebsite = "https://www.gosbeauty.com";
+export const gosSharedRegistrationOrigin = "https://go.beautytrialhk.com";
 
-/** The main website is on Wix; only an explicitly configured GOS subdomain serves partner registrations. */
+/** Accept only an explicitly configured GOS subdomain or the existing shared registration origin. */
 export function getGosPartnerOrigin(value = process.env.GOS_PARTNER_PUBLIC_ORIGIN): string | null {
   if (!value?.trim()) return null;
   try {
     const url = new URL(value.trim());
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
         url.pathname !== "/" || url.search || url.hash ||
-        !url.hostname.endsWith(".gosbeauty.com") || url.hostname === "www.gosbeauty.com") return null;
+        (url.origin !== gosSharedRegistrationOrigin && (!url.hostname.endsWith(".gosbeauty.com") || url.hostname === "www.gosbeauty.com"))) return null;
     return url.origin;
   } catch {
     return null;

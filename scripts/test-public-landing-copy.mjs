@@ -83,6 +83,20 @@ for (const [slug, name, promoPrice] of [["gos", "GOS Beauty", 888], ["ineffable"
     assert.equal(formRenders.at(-1).previewMode, false);
     assert.ok(!html.includes("$388") && !html.includes("銅鑼灣") && !html.includes("首次體驗"));
     if (slug !== "ineffable") assert.ok(!html.includes("Ineffable Beauty"), "No other brand name leaks into the rendered campaign");
+    const savedOrigin = process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+    const savedHost = requestHost;
+    try {
+      process.env.GOS_PARTNER_PUBLIC_ORIGIN = "https://go.beautytrialhk.com";
+      requestHost = "go.beautytrialhk.com";
+      const sharedHtml = renderToStaticMarkup(await route.default({ params: Promise.resolve({ slug: page.slug }) }));
+      assert.ok(sharedHtml.includes(`data-brand="${slug}"`), "Shared host retains each existing brand");
+      assert.ok(sharedHtml.includes(`登記 ${expectedPrice} 優惠`), "Shared host retains each existing offer");
+      assert.notEqual((await route.generateMetadata({ params: Promise.resolve({ slug: page.slug }) })).applicationName, "GOS Beauty", "Ordinary page metadata remains ordinary");
+    } finally {
+      if (savedOrigin === undefined) delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+      else process.env.GOS_PARTNER_PUBLIC_ORIGIN = savedOrigin;
+      requestHost = savedHost;
+    }
     const trackingCount = trackingRenders.length;
     const previewHtml = renderToStaticMarkup(React.createElement(view.LandingPageView, { page, config, preview: true,
       initialQueryString: "?utm_source=preview-test", preservedPageUrl: "https://public.example.test/lp/preview?utm_source=preview-test",
@@ -102,10 +116,11 @@ const edited = renderToStaticMarkup(await route.default({ params: Promise.resolv
 for (const text of [page.heroTitle, page.heroSubtitle, page.offerBadge, page.ctaText]) assert.ok(edited.includes(text), "Configured copy always takes precedence over neutral defaults");
 const branding = mocks["@/lib/acquisition/gosPartnerBrand"];
 for (const invalid of ["", "http://go.gosbeauty.com", "https://gosbeauty.com", "https://www.gosbeauty.com",
-  "https://go.beautytrialhk.com", "https://gosbeauty.com.example.com", "https://test@gos.gosbeauty.com",
+  "https://app.beautytrialhk.com", "http://go.beautytrialhk.com", "https://go.beautytrialhk.com.evil.test", "https://go.beautytrialhk.com/path", "https://gosbeauty.com.example.com", "https://test@gos.gosbeauty.com",
   "https://go.gosbeauty.com:4040", "https://go.gosbeauty.com/landing", "https://go.gosbeauty.com/?test=1"]) {
   assert.equal(branding.getGosPartnerOrigin(invalid), null);
 }
+assert.equal(branding.getGosPartnerOrigin("https://go.beautytrialhk.com"), "https://go.beautytrialhk.com");
 const previousOrigin = process.env.GOS_PARTNER_PUBLIC_ORIGIN;
 try {
   const routeProps = { params: Promise.resolve({ slug: page.slug }), searchParams: Promise.resolve({ utm_source: "mobile" }) };
@@ -129,6 +144,14 @@ try {
   assert.equal((await route.generateMetadata(routeProps)).openGraph.images[0].url, brandedOrigin + page.heroImageUrl);
   requestHost = "app.example.test";
   await assert.rejects(route.default(routeProps), e => e.message === "redirect:" + brandedOrigin + "/lp/" + page.slug + "?utm_source=mobile");
+  const sharedOrigin = "https://go.beautytrialhk.com";
+  process.env.GOS_PARTNER_PUBLIC_ORIGIN = sharedOrigin;
+  await assert.rejects(route.default(routeProps), e => e.message === "redirect:" + sharedOrigin + "/lp/" + page.slug + "?utm_source=mobile");
+  requestHost = new URL(sharedOrigin).host;
+  const sharedHtml = renderToStaticMarkup(await route.default(routeProps));
+  assert.ok(sharedHtml.includes(branding.gosBrandLogo) && sharedHtml.includes("<picture "));
+  assert.equal(formRenders.at(-1).formToken, config.forms[0].publicFormToken);
+  assert.equal((await route.generateMetadata(routeProps)).alternates.canonical, sharedOrigin + "/lp/" + page.slug);
   delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
   assert.equal(branding.getGosPartnerUrl(page.slug), null);
   await assert.rejects(route.default(routeProps), /not_found/, "No prospect link before owned domain is configured");
