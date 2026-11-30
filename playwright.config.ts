@@ -45,7 +45,9 @@ export default defineConfig({
         command: "npm run build && npm run start -- --hostname 127.0.0.1",
         url: `${baseURL}/login`,
         reuseExistingServer: !process.env.CI,
-        timeout: 120_000,
+        // CI must finish the complete contract checks and production build before browser tests.
+        // Keep the build and all browser assertions mandatory; do not treat startup timeout as a pass.
+        timeout: process.env.CI ? 360_000 : 120_000,
         env: {
           ...process.env,
           ALYSSA_E2E_FIXTURES: "1",
