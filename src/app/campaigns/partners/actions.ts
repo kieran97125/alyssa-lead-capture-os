@@ -5,6 +5,7 @@ import { getAcquisitionConfigurationData } from "@/lib/data/configuration";
 import { createPartnerPromotionDraft, listPartnerRecords, PartnerBannerPendingError, readPartnerRecord, restorePartnerDraftBanner } from "@/lib/data/partnerPromotionStore";
 import { isPartnerId, isPartnerKind, readPartnerIdentity } from "@/lib/acquisition/partnerPromotion";
 import { PUBLIC_FORM_CONFIG_CACHE_TAG } from "@/lib/data/publicFormConfig";
+import { getGosAffiliateBrandId } from "@/lib/security/gosAffiliateAccess";
 import { canAccessInternalBrand, requireModuleAccess, verifyCurrentInternalAccess } from "@/lib/security/internalAccessServer";
 
 export type PartnerCreationState = { error: string | null; resumePageId?: string };
@@ -13,10 +14,12 @@ export async function createPartnerPromotionAction(_state: PartnerCreationState,
   const session = await verifyCurrentInternalAccess();
   const permission = await requireModuleAccess("campaigns");
   if (!session.ok || !permission.allowed || session.access.source !== "supabase_auth") return { error: "請使用已授權的公司帳戶登入。" };
+  const gosBrandId = await getGosAffiliateBrandId(session.access);
+  if (!gosBrandId) return { error: "你未獲授權管理 GOS。" };
   const configuration = await getAcquisitionConfigurationData();
   if (!configuration.available || configuration.source !== "supabase") return { error: "正式療程資料暫時未能讀取，未有建立任何頁面。" };
   const config = configuration.config;
-  const brand = config.brands.find(b => b.slug === "gos-beauty");
+  const brand = config.brands.find(b => b.slug === "gos-beauty" && b.id === gosBrandId);
   if (!brand || !canAccessInternalBrand(session.access, brand.id)) return { error: "你未獲授權管理 GOS。" };
   const requestId = str(data, "requestId");
   if (!isPartnerId(requestId)) return { error: "請重新載入頁面。" };
@@ -55,10 +58,12 @@ export async function restorePartnerBannerAction(_state: { message: string }, da
   const session = await verifyCurrentInternalAccess();
   const access = await requireModuleAccess("landing_pages");
   if (!session.ok || !access.allowed || session.access.source !== "supabase_auth") return { message: "請先登入有權管理此草稿的帳戶。" };
+  const gosBrandId = await getGosAffiliateBrandId(session.access);
+  if (!gosBrandId) return { message: "你未獲授權管理 GOS。" };
   try {
     const record = await readPartnerRecord(str(data, "promotionId"));
     const banner = data.get("banner");
-    if (!record || !canAccessInternalBrand(session.access, record.brandId) || !(banner instanceof File)) return { message: "未能核對草稿及圖片。" };
+    if (!record || record.brandId !== gosBrandId || !canAccessInternalBrand(session.access, record.brandId) || !(banner instanceof File)) return { message: "未能核對草稿及圖片。" };
     await restorePartnerDraftBanner(record, banner);
     revalidatePath("/landing-pages/" + record.pageId);
     return { message: "原有 Banner 已儲存，可重新預覽草稿。" };

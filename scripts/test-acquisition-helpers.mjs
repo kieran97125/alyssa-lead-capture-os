@@ -136,3 +136,42 @@ for (const override of [{ brandId: "missing" }, { defaultTreatmentId: "foreign-t
 }
 assert.throws(() => buildPreviewFormConfig({ ...config, formBranches: [] }, { ...form, defaultBranchId: "foreign-branch" }), /preview_configuration_unavailable/);
 console.log("PASS: bounded authorized activity requests distinguish complete zero from provider/incomplete/malformed data; inert previews preserve active brand-scoped offer membership/order/defaults without reads or writes.");
+
+ // The same server resolver controls sidebar/header and protected Affiliate routes.
+ const permissions = load("src/lib/security/workspacePermissions.ts");
+ const gosId = id(8001), otherId = id(8002), workspaceId = id(8003);
+ let reads = 0, response = { data: { id: gosId, slug: "gos-beauty", workspace_id: workspaceId }, error: null };
+ let fail = false, filters = [];
+ const lookup = {
+   select() { return this; }, eq(k,v) { filters.push([k,v]); return this; },
+   abortSignal() { return this; }, retry() { return this; },
+   async maybeSingle() { reads++; if (fail) throw Error("outage"); return response; },
+ };
+ const gos = load("src/lib/security/gosAffiliateAccess.ts", {
+   react: { cache: fn => fn },
+   "@/lib/security/workspacePermissions": permissions,
+   "@/lib/supabase/admin": { hasSupabaseAdminEnv: () => true, createSupabaseAdminClient: () => ({
+     from: table => { assert.equal(table,"brands"); return lookup; }
+   }) },
+ });
+ const member = { source:"supabase_auth", accountScope:"customer", memberId:id(8004), workspaceId,
+   accessLevel:"admin", workspaceRole:"manager", brandIds:[gosId], modulePermissions:{ launchhub:true } };
+ assert.equal(await gos.getGosAffiliateBrandId(member),gosId);
+ assert.deepEqual(filters,[["workspace_id",workspaceId],["slug","gos-beauty"]]);
+ assert.equal(await gos.getGosAffiliateBrandId({...member,brandIds:[otherId]}),null);
+ assert.equal(await gos.getGosAffiliateBrandId({...member,brandIds:[gosId,otherId]}),gosId);
+ assert.equal(await gos.getGosAffiliateBrandId({...member,accessLevel:"master",brandIds:[]}),gosId);
+ const beforeDenied = reads;
+ for (const override of [{source:"shared_password",accessLevel:"master"},{source:"unauthenticated"},{workspaceId:undefined},{memberId:undefined},{accountScope:undefined},{modulePermissions:{dashboard:true}},{modulePermissions:{launchhub:false}},{brandIds:[]}]) {
+   assert.equal(await gos.getGosAffiliateBrandId({...member,...override}),null);
+ }
+ assert.equal(reads,beforeDenied);
+ for (const data of [null,{id:gosId,slug:"gos-beauty",workspace_id:otherId},{id:gosId,slug:"alyssa",workspace_id:workspaceId}]) {
+   response = {data,error:null};
+   assert.equal(await gos.getGosAffiliateBrandId(member),null);
+ }
+ response = {data:{id:gosId,slug:"gos-beauty",workspace_id:workspaceId},error:Error("unavailable")};
+ assert.equal(await gos.getGosAffiliateBrandId(member),null);
+ fail=true;
+ assert.equal(await gos.getGosAffiliateBrandId(member),null);
+ console.log("PASS: GOS Affiliate access requires verified company member, same-workspace brand and LaunchHub permission; revoked grants and provider outages fail closed.");

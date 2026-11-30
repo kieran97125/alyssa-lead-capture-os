@@ -10,6 +10,7 @@ import {
 } from "@/lib/security/workspacePermissions";
 import type { InternalAccessContext } from "@/lib/security/internalAccess";
 import { canUsePrivateWorkbench } from "@/lib/workbench/access";
+import { getGosAffiliateBrandId } from "@/lib/security/gosAffiliateAccess";
 
 export async function AppNav({
   access: providedAccess,
@@ -21,6 +22,7 @@ export async function AppNav({
   creativeNotificationCount?: number;
 } = {}) {
   const access = providedAccess ?? (await getCurrentInternalAccess());
+  const gosAffiliateEnabled = Boolean(await getGosAffiliateBrandId(access));
   const isMaster = access.accessLevel === "master";
   const permissionContext = {
     isMaster,
@@ -47,7 +49,7 @@ export async function AppNav({
     creativeNotificationCount,
   }));
   return (
-    <AppNavNotifications access={access} initialCounts={initialCounts} workbenchEnabled={canUsePrivateWorkbench(access, process.env.ALYSSA_WORKBENCH_OWNER_MEMBER_ID)}>
+    <AppNavNotifications access={access} initialCounts={initialCounts} gosAffiliateEnabled={gosAffiliateEnabled} workbenchEnabled={canUsePrivateWorkbench(access, process.env.ALYSSA_WORKBENCH_OWNER_MEMBER_ID)}>
       <Suspense fallback={null}>
         <NavigationBadges counts={counts} />
       </Suspense>

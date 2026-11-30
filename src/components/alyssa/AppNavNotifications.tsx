@@ -13,16 +13,17 @@ const NotificationContext = createContext<((counts: NavigationCounts) => void) |
 
 // Keep the interactive sidebar mounted while optional badges stream in. A
 // Suspense fallback around the entire sidebar would reset its open/focus state.
-export function AppNavNotifications({ access, initialCounts, children, workbenchEnabled = false }: {
+export function AppNavNotifications({ access, initialCounts, children, workbenchEnabled = false, gosAffiliateEnabled = false }: {
   access: InternalAccessContext;
   initialCounts: NavigationCounts;
   children: ReactNode;
   workbenchEnabled?: boolean;
+  gosAffiliateEnabled?: boolean;
 }) {
   const [loadedCounts, setLoadedCounts] = useState<NavigationCounts>({});
   return (
     <NotificationContext.Provider value={setLoadedCounts}>
-      <AppNavClient access={access} workbenchEnabled={workbenchEnabled} {...initialCounts} {...loadedCounts} />
+      <AppNavClient access={access} workbenchEnabled={workbenchEnabled} gosAffiliateEnabled={gosAffiliateEnabled} {...initialCounts} {...loadedCounts} />
       {children}
     </NotificationContext.Provider>
   );
