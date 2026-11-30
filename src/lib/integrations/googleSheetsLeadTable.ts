@@ -112,6 +112,52 @@ function quoteSheetName(value: string) {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+const GOS_PAYMENT_LINK_SHEET = "GOS網上付款連結";
+
+type PaymentLinkCell = {
+  formattedValue?: string;
+  effectiveValue?: { numberValue?: number };
+  hyperlink?: string;
+};
+
+/** One Sheets snapshot holding the exact tab, its actual ID and the payment-link cells. */
+export async function readGosPaymentLinkTab(configuration: LeadTableSourceConfiguration) {
+  if (configuration.sourceProfile !== MANAGED_PROFILE) throw new Error("未能核實付款連結的 Lead Sheet 來源。");
+  const id = spreadsheetId(configuration);
+  return boundedManagedRead(async (signal) => {
+    const accessToken = await getGoogleSheetsOAuthAccessToken({ signal, recordHealth: false });
+    const query = new URLSearchParams({
+      ranges: `${quoteSheetName(GOS_PAYMENT_LINK_SHEET)}!A2:F`,
+      fields: "sheets(properties(sheetId,title),data(startRow,startColumn,rowData(values(formattedValue,effectiveValue(numberValue),hyperlink)))",
+    });
+    const response = await fetch(`${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(id)}?${query}`, {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) throw new Error("未能讀取 GOS 網上付款連結分頁。");
+    const body = await response.json() as {
+      sheets?: Array<{
+        properties?: { sheetId?: number; title?: string };
+        data?: Array<{ startRow?: number; startColumn?: number; rowData?: Array<{ values?: PaymentLinkCell[] }> }>;
+      }>;
+    };
+    const matches = body.sheets?.filter((sheet) => sheet.properties?.title === GOS_PAYMENT_LINK_SHEET) ?? [];
+    const tabId = matches[0]?.properties?.sheetId;
+    const grid = matches[0]?.data?.[0];
+    if (matches.length !== 1 || typeof tabId !== "number" || !Number.isSafeInteger(tabId) || tabId < 0 ||
+        matches[0].data?.length !== 1 || grid?.startRow !== 1 || (grid.startColumn ?? 0) !== 0 ||
+        !Array.isArray(grid.rowData) || !Array.isArray(grid.rowData[0]?.values)) {
+      throw new Error("GOS 網上付款連結分頁範圍未能核實。");
+    }
+    return {
+      sourceUrl: `https://docs.google.com/spreadsheets/d/${id}/edit#gid=${tabId}`,
+      gridRows: grid.rowData,
+      readAt: new Date().toISOString(),
+    };
+  });
+}
+
 type ReportReadOptions = { signal?: AbortSignal; includeKolPerformance?: boolean };
 type ReportColumnSource = { title: string; headerRow: number; headers: readonly string[] };
 type LiveReportColumnTable = { headers: unknown[]; rows: unknown[][]; readAt: string };

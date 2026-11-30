@@ -1,3 +1,7 @@
+## 2026-11-30 — GOS payment link directory
+
+The affiliate workspace and ordinary GOS offer setup open the same internal payment directory. Its treatment and partner views share the link, reference and expiry from the configured Lead Sheet. The phone and desktop browser fixture checks keyboard switching, search, equivalent clipboard values and disabled copying for expired links. Revert the directory entry points, view and scoped source reader together to roll back the feature.
+
 ## 2026-11-30 — GOS partner registration
 
 The GOS public registration hero displays the brand’s approved wordmark and the promotion’s uncropped banner. A mobile picture source can be selected independently. The offer, branch and registration anchor remain keyboard-accessible. The supplied studio photo is used only as a Storybook example. The protected preview and public page share the same presentation. Roll back the partner-specific presentation and link changes together; retain existing capture identities and historic receipts.

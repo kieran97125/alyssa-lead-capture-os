@@ -155,7 +155,11 @@ export function AcquisitionCreationForm({ config, initialBrandId, initialMode, a
           {([{ value: "wix", label: "放入Wix網站", detail: "網站已有內容，只需加入登記表格。", Icon: FileText }, { value: "landing_page", label: "建立獨立廣告頁", detail: "建立一張連登記表格的獨立頁面。", Icon: Globe }] as const).map(({ value, label, detail, Icon }) => <button key={value} type="button" aria-pressed={purpose === value} data-testid={`acquisition-purpose-${value === "wix" ? "wix" : "landing"}`} onClick={() => { setPurpose(value); form.setValue("placementKind", value); }} className={`flex min-h-40 flex-col items-start rounded-[var(--radius-card)] border p-5 text-left transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-system-ring ${purpose === value ? "border-system-primary bg-system-accent" : "border-system-border bg-system-card hover:bg-system-muted"}`}><Icon size={24} aria-hidden="true" className="mb-4 text-system-primary" /><span className="font-semibold">{label}</span><span className="mt-2 text-sm leading-6 text-system-muted-foreground">{detail}</span></button>)}
         </div>
       </> : step === 2 ? <div className="grid gap-5">
-        <div><h2 className="text-xl font-semibold">設定今次優惠</h2><p className="mt-2 text-sm text-system-muted-foreground">選好內容，之後可以隨時修改。</p></div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div><h2 className="text-xl font-semibold">設定今次優惠</h2><p className="mt-2 text-sm text-system-muted-foreground">選好內容，之後可以隨時修改。</p></div>
+          {brand?.slug === "gos-beauty" && <SystemButton variant="outline" density="compact" nativeButton={false}
+            render={<a href="/campaigns/partners/payments" target="_blank" rel="noreferrer" />}>查看共用 KPay 連結</SystemButton>}
+        </div>
         <label className={labelClass}>品牌<select aria-label="品牌" aria-invalid={!!fieldError("brandId")} className={acquisitionFieldClass} value={values.brandId} onChange={e => selectBrand(e.target.value)}><option value="">請選擇品牌</option>{config.brands.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>{fieldError("brandId") ? <FieldError>{fieldError("brandId")}</FieldError> : null}</label>
         {purpose === "landing_page" ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={reuseForm} onChange={e => { setReuseForm(e.target.checked); setExistingFormId(""); if (!e.target.checked) selectBrand(values.brandId); }} />使用現有登記表格</label> : null}
         {reuseForm ? <>

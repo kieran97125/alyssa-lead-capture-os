@@ -1,4 +1,5 @@
 import { PartnerPromotionCreator } from "@/components/acquisition/PartnerPromotionCreator";
+import { GosPaymentDirectory } from "@/components/acquisition/GosPaymentDirectory";
 import { notFound, redirect } from "next/navigation";
 import { AcquisitionCreationForm } from "@/components/acquisition/AcquisitionCreationForm";
 import { WixSetupPanel } from "@/components/acquisition/WixSetupPanel";
@@ -7,6 +8,7 @@ import { AcquisitionCatalogue, type AcquisitionActivity } from "@/components/acq
 import { LandingPageEditorForm } from "@/components/acquisition/LandingPageEditorForm";
 import { ManagedFormEditor } from "@/components/acquisition/ManagedFormEditor";
 import { acquisitionFixtureConfig, acquisitionFixtureDraft, fixtureIds } from "./fixtureData";
+import { gosPaymentDirectoryFixture } from "./gosPaymentDirectoryFixture";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +35,10 @@ export default async function AcquisitionManagementFixture({ searchParams }: {
 }) {
   if (process.env.ALYSSA_E2E_FIXTURES !== "1") notFound();
   const query = await searchParams;
+  if (query.view === "payments") return <main className="mx-auto grid max-w-5xl gap-5 px-4 py-7 sm:px-6">
+    <h1 className="text-3xl font-semibold tracking-tight">GOS 網上付款連結</h1>
+    <GosPaymentDirectory {...gosPaymentDirectoryFixture} />
+  </main>;
   const failure = query.action === "failure";
   const throws = query.action === "throw";
   const editorConfig = query.inactiveChoices === "1" ? {

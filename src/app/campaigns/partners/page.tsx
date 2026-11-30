@@ -42,7 +42,12 @@ export default async function PartnerPromotionsPage() {
   catch { return <main className="alyssa-shell"><AppNav/><section role="alert" className={panel}>合作人身份記錄有衝突，未能安全匯總成效。請聯絡管理員核對。</section></main>; }
   const partners = grouped.map(group => ({ id: group.partnerId, kind: group.kind, name: group.name }));
   return <main className="alyssa-shell"><AppNav/><div className="mx-auto grid max-w-7xl gap-6 px-4 py-7 sm:px-6">
-    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold tracking-widest text-system-muted-foreground">GOS BEAUTY · AFFILIATE MANAGEMENT</p><h1 className="mt-2 text-3xl font-semibold text-system-foreground">合作人營銷管理</h1><p className="mt-2 text-sm text-system-muted-foreground">Affiliate Management System · 管理 Guest、KOC、KOL 及專屬優惠；按合作人匯總 Lead／Book／Show。</p></div><SystemButton variant="outline" nativeButton={false} render={<Link href="/campaigns"/>}>返回推廣管理</SystemButton></header>
+    <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs font-semibold tracking-widest text-system-muted-foreground">GOS BEAUTY · AFFILIATE MANAGEMENT</p><h1 className="mt-2 text-3xl font-semibold text-system-foreground">合作人營銷管理</h1><p className="mt-2 text-sm text-system-muted-foreground">Affiliate Management System · 管理 Guest、KOC、KOL 及專屬優惠；按合作人匯總 Lead／Book／Show。</p></div>
+      <div className="flex flex-wrap gap-2">
+        <SystemButton nativeButton={false} render={<Link href="/campaigns/partners/payments" />}>GOS 網上付款連結</SystemButton>
+        <SystemButton variant="outline" nativeButton={false} render={<Link href="/campaigns"/>}>返回推廣管理</SystemButton>
+      </div>
+    </header>
     <section className={panel}><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">合作人成效總覽</h2><p className="mt-1 text-sm text-system-muted-foreground">{grouped.length} 位合作人 · {grouped.reduce((sum, group) => sum + group.records.length, 0)} 個優惠（包括已封存）</p></div><a href="#create-partner-offer" className="text-sm font-semibold text-system-primary underline underline-offset-4">新增專屬優惠</a></div>
       <p className="mt-2 text-xs text-system-muted-foreground">{dashboard ? `${dashboard.startDate} 至 ${dashboard.endDate} · 已核實專屬頁登記及 Lead Sheet 首次來源。快照時間 ${new Date(dashboard.loadedAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong" })}（香港時間）。` : records.length ? "暫未能核對登記及 Lead Sheet 成效。" : "建立合作頁後可查看登記、預約及到店數字。"}</p>
       <p className="mt-2 text-xs text-system-muted-foreground">每位合作人的數字包括所有優惠及已封存優惠；同一客人按現有 GOS Lead Sheet 首次來源歸因，不重新計算登記次數。未核對的數字獨立列示。</p>
