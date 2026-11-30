@@ -56,6 +56,7 @@ function emptyEntries(): Record<EditableSpendType, DailyBrandSpendEntry | null> 
     meta_whatsapp: null,
     meta_lead_form: null,
     meta_website_form: null,
+    meta_traffic: null,
     google_ads: null,
   };
 }

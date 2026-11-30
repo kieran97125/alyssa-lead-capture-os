@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { DOMParser } from "@xmldom/xmldom";
 import { buildDailyOverviewExcelWorkbook } from "../src/lib/marketing/dailyOverviewExcel";
 import { deriveDailyMetrics } from "../src/lib/marketing/dailyOverviewMath";
 import { emptySpendTypeAmounts } from "../src/lib/marketing/spendTypes";
@@ -10,9 +11,10 @@ function fixtureBrand(): DailyOverviewBrandRow {
   spendByType.meta_whatsapp = 40;
   spendByType.meta_lead_form = 60;
   spendByType.meta_website_form = 30;
+  spendByType.meta_traffic = 12.34;
   spendByType.google_ads = 20;
   const daily = deriveDailyMetrics({
-    spend: 150,
+    spend: 162.34,
     leads: 5,
     bookings: 2,
     shows: 1,
@@ -76,7 +78,12 @@ test("Daily Overview Excel keeps the dashboard metric contract", () => {
   expect(workbook.body).toContain("GOS Beauty");
   expect(workbook.body).toContain("CPA · Book");
   expect(workbook.body).toContain("累計 CPA · Show");
-  expect(workbook.body).toContain(">150<");
+  const document = new DOMParser().parseFromString(workbook.body.trimStart(), "text/xml");
+  const dailyRows = document.getElementsByTagName("Worksheet")[0].getElementsByTagName("Row");
+  const headers = Array.from(dailyRows[0].getElementsByTagName("Cell"), (cell) => cell.textContent);
+  const amounts = dailyRows[1].getElementsByTagName("Cell");
+  expect(amounts[headers.indexOf("Meta 流量")]?.textContent).toBe("12.34");
+  expect(amounts[headers.indexOf("總廣告費")]?.textContent).toBe("162.34");
   expect(workbook.body).toContain(">5<");
   expect(workbook.body).toContain(">2<");
   expect(workbook.body).toContain(">1<");

@@ -13,6 +13,7 @@ import { saveDailyBrandSpendAction } from "@/app/performance/daily/actions";
 import { SubmitButton } from "@/components/alyssa/SubmitButton";
 import type { DailyBrandSpendEditorSnapshot } from "@/lib/marketing/dailyBrandSpendEditor";
 import {
+  requiredSpendTypesForDate,
   SPEND_TYPE_OPTIONS,
   type EditableSpendType,
 } from "@/lib/marketing/spendTypes";
@@ -55,6 +56,7 @@ export function DailyBrandSpendEditor({
     meta_whatsapp: snapshot.entries.meta_whatsapp?.amount?.toString() ?? "",
     meta_lead_form: snapshot.entries.meta_lead_form?.amount?.toString() ?? "",
     meta_website_form: snapshot.entries.meta_website_form?.amount?.toString() ?? "",
+    meta_traffic: snapshot.entries.meta_traffic?.amount?.toString() ?? "",
     google_ads: snapshot.entries.google_ads?.amount?.toString() ?? "",
   });
   const liveTotal = useMemo(
@@ -69,6 +71,10 @@ export function DailyBrandSpendEditor({
   const liveCompletion = Object.values(amounts).filter(
     (value) => value.trim() !== ""
   ).length;
+
+  const requiredTypes = requiredSpendTypesForDate(snapshot.selectedDate);
+  const requiredConfirmed = requiredTypes.filter((type) => amounts[type].trim() !== "").length;
+  const isComplete = requiredConfirmed === requiredTypes.length;
 
   return (
     <section className="command-surface overflow-hidden" data-testid="daily-brand-spend-editor">
@@ -88,7 +94,7 @@ export function DailyBrandSpendEditor({
         <div className="grid min-w-[210px] grid-cols-2 gap-2 rounded-2xl border border-[#ead9cf] bg-[#fff9f3] p-3 text-right">
           <span>
             <small className="block text-[11px] font-bold text-[#8a6477]">當日已輸入</small>
-            <strong className="text-base text-[#321428]">{liveCompletion}/4</strong>
+            <strong className="text-base text-[#321428]">{liveCompletion} 項</strong>
           </span>
           <span>
             <small className="block text-[11px] font-bold text-[#8a6477]">當日總額</small>
@@ -155,15 +161,14 @@ export function DailyBrandSpendEditor({
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <strong className="text-base text-[#321428]">{snapshot.selectedBrandName} · {formatDate(snapshot.selectedDate)}</strong>
-            <p className="mt-1 text-xs font-semibold text-[#8a6477]">填寫所選品牌的四類廣告費。</p>
           </div>
-          <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-black ${liveCompletion === 4 ? "bg-[#eaf7ef] text-[#3d7355]" : "bg-[#fff5e8] text-[#8a632b]"}`}>
-            {liveCompletion === 4 ? <CheckCircle2 size={14} /> : <TriangleAlert size={14} />}
-            {liveCompletion}/4 Sources 已確認
+          <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-black ${isComplete ? "bg-[#eaf7ef] text-[#3d7355]" : "bg-[#fff5e8] text-[#8a632b]"}`}>
+            {isComplete ? <CheckCircle2 size={14} /> : <TriangleAlert size={14} />}
+            {requiredConfirmed}/{requiredTypes.length} 項必填渠道已確認
           </span>
         </div>
 
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
           {SPEND_TYPE_OPTIONS.map((option) => {
             const entry = snapshot.entries[option.value];
             const previous = snapshot.previousEntries[option.value];
@@ -228,7 +233,9 @@ export function DailyBrandSpendEditor({
                 <small className="mt-3 block text-[10px] font-semibold leading-4 text-[#9b7b8c]">
                   {entry
                     ? `已記錄 · revision ${entry.revision}${entry.updatedBy ? ` · ${entry.updatedBy}` : ""}`
-                    : "未填；如確認冇投放請輸入 0。"}
+                    : requiredTypes.includes(option.value)
+                      ? "未填；如確認冇投放請輸入 0。"
+                      : "此日期可選填。"}
                 </small>
               </article>
             );
@@ -245,7 +252,7 @@ export function DailyBrandSpendEditor({
           </div>
           <SubmitButton
             className="command-primary-button"
-            pendingLabel="儲存四個 Source 中…"
+            pendingLabel="儲存廣告費中…"
             disabled={!snapshot.canEdit || !schemaReady || !snapshot.selectedBrandId}
           >
             <Save size={15} />
