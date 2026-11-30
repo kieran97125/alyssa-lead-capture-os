@@ -37,6 +37,7 @@ function setup(currentAccess = access) {
       return currentAccess;
     } },
     "@/lib/security/workspaceAuth": { WorkspaceAccessUnavailableError },
+    "@/lib/security/gosAffiliateAccess": { getGosAffiliateBrandId: async () => null },
     "@/app/command-center/actions": { refreshDashboardDataAction() {} },
     "@/lib/data/businessMetrics": { money: (value) => String(value) },
     "@/components/alyssa/IntentPrefetchLink": { IntentPrefetchLink: ({ children, ...props }) => el("a", props, children) },
@@ -147,6 +148,13 @@ try {
   assert.match(linkBody(loadedNav, "/creative-jobs"), /class="command-nav-badge">1<\/span>/);
   assert.ok(!linkBody(loadedNav, "/calendar").includes("command-nav-badge"), "Work counts must not be assigned to the Calendar link");
   assert.ok(!loadedNav.includes('href="/lead-audit"'), "The real client navigation must omit the retired monitor");
+  const affiliateMember = { source:"supabase_auth", accessLevel:"admin", workspaceRole:"manager", modulePermissions:{launchhub:true} };
+  const gosNav = renderToStaticMarkup(el(NavClient,{access:affiliateMember,gosAffiliateEnabled:true}));
+  assert.match(linkBody(gosNav,"/campaigns/partners"), /GOS Affiliate Management/);
+  const otherNav = renderToStaticMarkup(el(NavClient,{access:affiliateMember,gosAffiliateEnabled:false}));
+  assert.ok(!otherNav.includes('href="/campaigns/partners"'));
+  assert.ok(linkBody(otherNav,"/campaigns").includes("表格及廣告頁"));
+  assert.ok(!initialNav.includes('href="/campaigns/partners"'));
 
   // Supplied counts and module permissions must still control notification reads.
   const restricted = setup();

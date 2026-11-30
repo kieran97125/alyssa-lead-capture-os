@@ -1,7 +1,7 @@
 import { GOS_SHARED_TEMPLATE } from "@/lib/acquisition/gosTreatmentLibrary";
 import { randomUUID } from "node:crypto";
 import Link from "next/link";
-import { redirect } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { CopyButton } from "@/components/alyssa/CopyButton";
 import { AppNav } from "@/components/alyssa/AppNav";
 import { SystemButton } from "@/components/system/SystemButton";
@@ -14,6 +14,7 @@ import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
 import { groupPartnerPromotions, type PartnerRollup } from "@/lib/acquisition/partnerRollup";
 import { canAccessInternalBrand, requireModuleAccess } from "@/lib/security/internalAccessServer";
 import { readPartnerPerformance } from "@/lib/data/partnerPerformanceStore";
+import { getGosAffiliateBrandId } from "@/lib/security/gosAffiliateAccess";
 import { createPartnerPromotionAction } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -22,10 +23,12 @@ const panel = "rounded-[var(--radius-panel)] border border-system-border bg-syst
 export default async function PartnerPromotionsPage() {
   const access = await requireModuleAccess("campaigns");
   if (!access.allowed || access.access.source !== "supabase_auth") redirect("/login?next=/campaigns/partners");
+  const gosBrandId = await getGosAffiliateBrandId(access.access);
+  if (!gosBrandId) notFound();
   const [catalogue, pages] = await Promise.all([getAcquisitionConfigurationData(), getLandingPageList()]);
   if (!catalogue.available || catalogue.source !== "supabase" || !pages.available) return <main className="alyssa-shell"><AppNav/><section role="alert" className={panel}>正式設定暫時未能完整讀取，請重新載入。</section></main>;
   const config = catalogue.config;
-  const brand = config.brands.find(b=>b.slug==="gos-beauty");
+  const brand = config.brands.find(b=>b.slug==="gos-beauty" && b.id===gosBrandId);
   if (!brand || !canAccessInternalBrand(access.access, brand.id)) return <main className="alyssa-shell"><AppNav/><section role="alert" className={panel}>你未獲授權管理 GOS 合作優惠。</section></main>;
   const forms = config.forms.filter(f=>f.brandId===brand.id);
   const activeTreatments = config.treatments.filter(t=>t.brandId===brand.id && t.status==="active");

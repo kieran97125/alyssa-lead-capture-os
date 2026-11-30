@@ -26,6 +26,7 @@ import {
   Table2,
   X,
   Orbit,
+  Users,
 } from "lucide-react";
 import { IntentPrefetchLink } from "@/components/alyssa/IntentPrefetchLink";
 import type { InternalAccessContext } from "@/lib/security/internalAccess";
@@ -48,6 +49,7 @@ type NavigationItem = {
   masterOnly?: boolean;
   exact?: boolean;
   personalOnly?: boolean;
+  gosAffiliateOnly?: boolean;
 };
 
 type NavigationGroup = {
@@ -144,6 +146,13 @@ const navigationGroups: NavigationGroup[] = [
         ],
       },
       {
+        href: "/campaigns/partners",
+        label: "GOS Affiliate Management",
+        icon: Users,
+        module: "launchhub",
+        gosAffiliateOnly: true,
+      },
+      {
         href: "/data-sources",
         label: "資料來源",
         icon: DatabaseZap,
@@ -162,6 +171,7 @@ const navigationGroups: NavigationGroup[] = [
 ];
 
 function isActive(pathname: string, item: NavigationItem) {
+  if (item.href === "/campaigns" && (pathname === "/campaigns/partners" || pathname.startsWith("/campaigns/partners/"))) return false;
   if (item.exact) return pathname === item.href;
   const matches = item.match ?? [item.href];
   return matches.some(
@@ -210,6 +220,7 @@ function SidebarContent({
   creativeNotificationCount,
   collapsed,
   workbenchEnabled,
+  gosAffiliateEnabled,
 }: {
   pathname: string;
   onNavigate: () => void;
@@ -218,6 +229,7 @@ function SidebarContent({
   creativeNotificationCount: number;
   collapsed: boolean;
   workbenchEnabled: boolean;
+  gosAffiliateEnabled: boolean;
 }) {
   const isMaster = access.accessLevel === "master";
   const isEmailMember = access.source === "supabase_auth";
@@ -240,6 +252,7 @@ function SidebarContent({
       items: group.items
         .filter((item) => {
           if (item.personalOnly && !workbenchEnabled) return false;
+          if (item.gosAffiliateOnly && !gosAffiliateEnabled) return false;
           if (item.masterOnly && !isMaster) return false;
           if (!isEmailMember) return true;
           return hasWorkspaceModulePermission(
@@ -353,11 +366,13 @@ export function AppNavClient({
   workNotificationCount = 0,
   creativeNotificationCount = 0,
   workbenchEnabled = false,
+  gosAffiliateEnabled = false,
 }: {
   access: InternalAccessContext;
   workNotificationCount?: number;
   creativeNotificationCount?: number;
   workbenchEnabled?: boolean;
+  gosAffiliateEnabled?: boolean;
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -424,6 +439,7 @@ export function AppNavClient({
           creativeNotificationCount={creativeNotificationCount}
           collapsed={collapsed}
           workbenchEnabled={workbenchEnabled}
+          gosAffiliateEnabled={gosAffiliateEnabled}
         />
       </aside>
     </>

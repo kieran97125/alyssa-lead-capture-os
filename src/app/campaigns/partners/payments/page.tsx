@@ -9,6 +9,7 @@ import { readGosPaymentLinks } from "@/lib/data/gosPaymentLinkStore";
 import { getLandingPageList } from "@/lib/data/landingPageStore";
 import { listPartnerRecords } from "@/lib/data/partnerPromotionStore";
 import { canAccessInternalBrand, requireModuleAccess } from "@/lib/security/internalAccessServer";
+import { getGosAffiliateBrandId } from "@/lib/security/gosAffiliateAccess";
 
 export const dynamic = "force-dynamic";
 
@@ -16,8 +17,10 @@ export default async function GosPartnerPaymentsPage() {
   const access = await requireModuleAccess("campaigns");
   if (!access.allowed || access.access.source !== "supabase_auth") redirect("/login?next=/campaigns/partners/payments");
 
+  const gosBrandId = await getGosAffiliateBrandId(access.access);
+  if (!gosBrandId) notFound();
   const catalogue = await getAcquisitionConfigurationData();
-  const brand = catalogue.config?.brands.find(item => item.slug === "gos-beauty");
+  const brand = catalogue.config?.brands.find(item => item.slug === "gos-beauty" && item.id === gosBrandId);
   if (catalogue.available && (!brand || !canAccessInternalBrand(access.access, brand.id))) notFound();
 
   let content = <p role="alert" className="rounded-[var(--radius-panel)] border border-system-border bg-system-card p-5 text-sm">暫時未能讀取 GOS 付款資料，請重新載入。</p>;
