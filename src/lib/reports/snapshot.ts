@@ -423,7 +423,7 @@ function buildNarrative(input: {
   } else {
     actions.push({
       title: "保持每日 Spend 結帳",
-      detail: "每日四類廣告費已齊，可直接用 CPL／CPA 支援預算決策。",
+      detail: "所選日期嘅廣告費已齊，可用 CPL／CPA 評估預算分配。",
       tone: "positive",
     });
   }

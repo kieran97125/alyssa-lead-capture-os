@@ -37,6 +37,39 @@ test("canonical Source classifier prefers explicit evidence over campaign naming
   ).toBe("legacy_unclassified");
 });
 
+test("Meta traffic uses the campaign objective and keeps Blog spend separate from forms", () => {
+  const campaignLabel = "GOS_traffic_blog_SEO";
+  const trafficSource = { sourceLabel: "meta / paid_social", campaignLabel };
+  expect(classifyFunnelSpendType(trafficSource)).toBe("meta_traffic");
+  expect(classifyFunnelSpendType({ sourceLabel: "Meta 流量", campaignLabel: "Blog" })).toBe("meta_traffic");
+  expect(classifyFunnelSpendType({ sourceLabel: "Google Ads", campaignLabel })).toBe("google_ads");
+  expect(classifyFunnelSpendType({ sourceLabel: "Facebook Lead Form", campaignLabel })).toBe("meta_lead_form");
+  expect(classifyFunnelSpendType({ sourceLabel: "Instagram organic", campaignLabel })).toBe("legacy_unclassified");
+  expect(classifyFunnelSpendType({ sourceLabel: "TikTok / paid_social", campaignLabel: "Meta comparison traffic_blog" })).toBe("legacy_unclassified");
+  expect(classifyFunnelSpendType({ sourceLabel: "paid social", campaignLabel })).toBe("legacy_unclassified");
+  expect(classifyFunnelSpendType({ sourceLabel: "meta / paid_social", campaignLabel: "Website conversion SEO traffic" })).toBe("meta_website_form");
+  expect(classifyFunnelSpendType({ sourceLabel: "", campaignLabel: "Blog SEO" })).toBe("legacy_unclassified");
+
+  const brandId = "gos";
+  const date = "2026-11-24";
+  const { overall } = buildSourcePerformanceGroups({
+    brands: [{ id: brandId, name: "GOS Beauty" }],
+    spendFacts: [
+      { brandId, date, spendType: "meta_traffic", amount: 100 },
+      { brandId, date, spendType: "meta_website_form", amount: 200 },
+    ],
+    metricFacts: [{
+      brandId, metricDate: date, metricKind: "lead", count: 4,
+      sourceLabel: "meta / paid_social", campaignLabel: "Website completed registration",
+    }],
+  });
+  expect(overall.totalSpend).toBe(300);
+  const traffic = overall.rows.find((row) => row.sourceKey === "meta_traffic");
+  expect(traffic?.sourceLabel).toBe("Meta 流量");
+  expect(traffic?.metrics).toMatchObject({ spend: 100, leads: 0, cpl: null });
+  expect(overall.rows.find((row) => row.sourceKey === "meta_website_form")?.metrics.cpl).toBe(50);
+});
+
 test("Source Performance aggregates numerators before CPL and CPA", () => {
   const groups = buildSourcePerformanceGroups({
     brands: [{ id: "gos", name: "GOS Beauty", color: "#e79245" }],
@@ -146,6 +179,9 @@ test("Daily Overview supports both brand-first and source-first Spend entry", as
       .getByText("Meta · Website Form", { exact: true })
   ).toBeVisible();
   await expect(
+    brandEditor.locator('[data-spend-source="meta_traffic"]').getByText("Meta 流量", { exact: true })
+  ).toBeVisible();
+  await expect(
     brandEditor
       .locator('[data-spend-source="google_ads"]')
       .getByText("Google Ads", { exact: true })
@@ -154,6 +190,7 @@ test("Daily Overview supports both brand-first and source-first Spend entry", as
   await expect(brandEditor.locator('input[name="amount:meta_whatsapp"]')).toBeVisible();
   await expect(brandEditor.locator('input[name="amount:meta_lead_form"]')).toBeVisible();
   await expect(brandEditor.locator('input[name="amount:meta_website_form"]')).toBeVisible();
+  await expect(brandEditor.locator('input[name="amount:meta_traffic"]')).toBeVisible();
   await expect(brandEditor.locator('input[name="amount:google_ads"]')).toBeVisible();
   await expect(page.getByTestId("daily-source-spend-editor")).toHaveCount(0);
 
@@ -176,6 +213,7 @@ test("Daily Overview supports both brand-first and source-first Spend entry", as
     "Meta · WhatsApp",
     "Meta · Lead Form",
     "Meta · Website Form",
+    "Meta 流量",
     "Google Ads",
   ]);
   await expect(sourceEditor.locator('input[name^="amount:"]')).toHaveCount(4);

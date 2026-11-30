@@ -697,7 +697,7 @@ export default async function PeriodComparisonPage({
               <article>
                 <strong>廣告費</strong>
                 <p>
-                  只讀系統廣告費帳簿；Meta WhatsApp／Lead Form／Website Form、Google Ads 同舊資料未分類總額會先加總，再重算 CPL／CPA。
+                  系統按來源加總廣告費（包括 Meta 流量），再計算 CPL／CPA。
                 </p>
               </article>
               <article>

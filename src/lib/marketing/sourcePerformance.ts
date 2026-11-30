@@ -11,7 +11,7 @@ import {
   type SourceMetricFact,
   type SourceSpendFact,
 } from "@/lib/marketing/sourcePerformanceMath";
-import { isSpendType, type SpendType } from "@/lib/marketing/spendTypes";
+import { EDITABLE_SPEND_TYPES, isSpendType } from "@/lib/marketing/spendTypes";
 import type { InternalAccessContext } from "@/lib/security/internalAccess";
 import { canAccessInternalBrand } from "@/lib/security/internalAccessServer";
 import {
@@ -94,13 +94,7 @@ function fixtureSnapshot(input: {
   const spendFacts: SourceSpendFact[] = [];
   const metricFacts: SourceMetricFact[] = [];
   input.brands.forEach((brand, brandIndex) => {
-    const spendTypes: SpendType[] = [
-      "meta_whatsapp",
-      "meta_lead_form",
-      "meta_website_form",
-      "google_ads",
-    ];
-    spendTypes.forEach((spendType, sourceIndex) => {
+    EDITABLE_SPEND_TYPES.forEach((spendType, sourceIndex) => {
       spendFacts.push({
         brandId: brand.id,
         date: input.endDate,
@@ -112,6 +106,7 @@ function fixtureSnapshot(input: {
       ["WhatsApp 廣告", "CTWA / 手動新增"],
       ["Facebook Lead Form", "Fixture-lead-form"],
       ["meta / paid_social", "Fixture website conversion"],
+      ["meta / paid_social", "Fixture traffic blog"],
       ["Google Ads", "Google Search"],
     ] as const;
     sources.forEach(([sourceLabel, campaignLabel], sourceIndex) => {

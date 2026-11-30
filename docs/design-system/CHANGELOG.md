@@ -1,3 +1,7 @@
+## 2026-11-30 — Meta traffic in daily spend
+
+Both daily spend entry modes offer a dedicated Meta traffic field. The daily report and Excel export use the same channel labels and order. Coverage for dates before the new field follows the original reporting rule. The source-performance and export tests check channel selection, independent totals and historical coverage. Any rollback must keep existing traffic rows readable and included in totals.
+
 ## 2026-11-27 — Required email for GOS registration
 
 GOS treatment bookings and general enquiries show the same labelled email input after the phone number, with email autofill and a full row on desktop. The public form checks the resolved brand for both new and existing offers. The compact-form regression covers missing and malformed addresses, phone widths and successful submission. The capture suite checks the address in contact storage and column N of the native GOS sheet. To reverse this policy, revert the capture and form change together.

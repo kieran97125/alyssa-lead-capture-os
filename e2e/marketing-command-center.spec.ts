@@ -307,9 +307,11 @@ test("daily Spend input requires one explicit platform and acquisition type", ()
     "meta_whatsapp",
     "meta_lead_form",
     "meta_website_form",
+    "meta_traffic",
     "google_ads",
   ]);
   expect(isEditableSpendType("legacy_unclassified")).toBe(false);
+  expect(isEditableSpendType("meta_traffic")).toBe(true);
   expect(normalizeEditableSpendType("meta_lead_form")).toBe(
     "meta_lead_form"
   );
@@ -330,6 +332,15 @@ test("daily Spend input requires one explicit platform and acquisition type", ()
 });
 
 test("Spend coverage requires all editable types or one legacy total per day", () => {
+  const beforeTraffic = EDITABLE_SPEND_TYPES.filter((type) => type !== "meta_traffic");
+  expect(
+    completeSpendCoverageDates([
+      ...beforeTraffic.map((spendType) => ({ spendDate: "2026-11-29", spendType })),
+      ...beforeTraffic.map((spendType) => ({ spendDate: "2026-11-30", spendType })),
+      ...EDITABLE_SPEND_TYPES.map((spendType) => ({ spendDate: "2026-12-01", spendType })),
+    ])
+  ).toEqual(new Set(["2026-11-29", "2026-12-01"]));
+
   expect(
     completeSpendCoverageDates([
       {
@@ -1570,7 +1581,7 @@ test("Period Comparison exposes same-window Spend, funnel, CPL and stage-specifi
   await expect(page.getByText(/系統廣告費帳簿/)).toBeHidden();
   await page.locator("summary").filter({ hasText: "計算口徑與資料來源" }).click();
   await expect(page.getByText(/系統廣告費帳簿/)).toBeVisible();
-  await expect(page.getByText(/Meta WhatsApp／Lead Form／Website Form、Google Ads/)).toBeVisible();
+  await expect(page.getByText(/按來源加總廣告費/)).toBeVisible();
   const brandBreakdown = page.getByRole("region", { name: "品牌拆解" });
   await expect(
     brandBreakdown.getByText(

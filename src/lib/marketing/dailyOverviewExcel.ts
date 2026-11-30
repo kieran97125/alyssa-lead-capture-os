@@ -3,15 +3,7 @@ import type {
   DailyOverviewSnapshot,
 } from "@/lib/marketing/dailyOverview";
 import type { DailyDerivedMetrics } from "@/lib/marketing/dailyOverviewMath";
-import { SPEND_TYPE_LABELS, type SpendType } from "@/lib/marketing/spendTypes";
-
-const DAILY_SPEND_TYPES: SpendType[] = [
-  "meta_whatsapp",
-  "meta_lead_form",
-  "meta_website_form",
-  "google_ads",
-  "legacy_unclassified",
-];
+import { ALL_SPEND_TYPES, SPEND_TYPE_LABELS } from "@/lib/marketing/spendTypes";
 
 type ExcelCell = {
   value: string | number | null;
@@ -109,7 +101,7 @@ function dailyWorksheet(brands: DailyOverviewBrandRow[]): Worksheet {
     "日期",
     "星期",
     "品牌",
-    ...DAILY_SPEND_TYPES.map((type) => SPEND_TYPE_LABELS[type]),
+    ...ALL_SPEND_TYPES.map((type) => SPEND_TYPE_LABELS[type]),
     "總廣告費",
     "Lead",
     "Book",
@@ -136,7 +128,7 @@ function dailyWorksheet(brands: DailyOverviewBrandRow[]): Worksheet {
         { value: cell.date },
         { value: cell.weekday },
         { value: brand.name },
-        ...DAILY_SPEND_TYPES.map((type) => ({
+        ...ALL_SPEND_TYPES.map((type) => ({
           value: cell.spendByType.daily[type],
           style: "money" as const,
         })),

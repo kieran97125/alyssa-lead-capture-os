@@ -113,6 +113,15 @@ export function classifyFunnelSpendType(input: {
     return "meta_lead_form";
   }
 
+  const metaPlatform = /\b(meta|facebook|instagram|fb|ig)\b/;
+  const hasMetaEvidence = metaPlatform.test(source) ||
+    ((!source || source === "paid social" || source === "unknown") && metaPlatform.test(campaign));
+  const hasTrafficObjective = /\btraffic\b|流量/.test(joined);
+  if (hasTrafficObjective && hasMetaEvidence && !/organic|自然/.test(source)) {
+    const hasFormObjective = /\b(website form|web form|completed? registration|website conversion|conversion website)\b/.test(joined);
+    return hasFormObjective ? "meta_website_form" : "meta_traffic";
+  }
+
   if (
     containsAny(campaign, [
       "website",

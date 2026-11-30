@@ -29,7 +29,7 @@ import {
   type DailyOverviewQuery,
 } from "@/lib/marketing/dailyOverview";
 import { getDailySourceSpendEditorSnapshot } from "@/lib/marketing/dailySourceSpendEditor";
-import type { SpendType } from "@/lib/marketing/spendTypes";
+import { ALL_SPEND_TYPES, SPEND_TYPE_LABELS, type SpendType } from "@/lib/marketing/spendTypes";
 import { ALYSSA_ALL_BRAND_SCOPE } from "@/lib/marketing/brandScope";
 
 export const dynamic = "force-dynamic";
@@ -93,13 +93,10 @@ function formatHkDateTime(value: string | null) {
   }).format(date)} HKT`;
 }
 
-function spendTypeMetric(
-  spendType: SpendType,
-  label: string
-): MetricRow {
+function spendTypeMetric(spendType: SpendType): MetricRow {
   return {
     key: `spend:${spendType}`,
-    label,
+    label: SPEND_TYPE_LABELS[spendType],
     note: "單日 / 累計",
     render: (cell) => (
       <MetricPair
@@ -166,11 +163,7 @@ const metricRows: MetricRow[] = [
       />
     ),
   },
-  spendTypeMetric("meta_whatsapp", "Meta · WhatsApp"),
-  spendTypeMetric("meta_lead_form", "Meta · Lead Form"),
-  spendTypeMetric("meta_website_form", "Meta · Website Form"),
-  spendTypeMetric("google_ads", "Google Ads"),
-  spendTypeMetric("legacy_unclassified", "舊資料 · 未分類"),
+  ...ALL_SPEND_TYPES.map(spendTypeMetric),
   {
     key: "spend",
     label: "總廣告費",
@@ -535,7 +528,7 @@ export default async function DailyOverviewPage({
               <strong>資料歸屬</strong>
               <p>
                 廣告費只讀系統廣告費帳簿；Lead／Book／Show 只讀 CS Lead Sheet，同一指標唔會由兩個來源重複相加。
-                新輸入按 Meta WhatsApp／Lead Form／Website Form 同 Google Ads 分開；舊 Sheet 總額只會標示為未分類。
+                新輸入按廣告類型分開記錄，包括 Meta 流量。舊 Sheet 總額保留為未分類。
               </p>
             </article>
           </section>
