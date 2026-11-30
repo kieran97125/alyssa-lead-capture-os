@@ -72,7 +72,8 @@ await test("browser retry identity survives reload and rotates when fields chang
 });
 
 const p=loader()("src/lib/integrations/googleSheetsLeadSync.ts");
-const sheetPayload=p.buildGoogleSheetsLeadPayload({brandId,leadKey:leadId,createdAt:"2026-11-16T00:00:00Z",customerName:"Synthetic",phone:"10000001",email:"native-sheet@example.test",brandName:"GOS Beauty",formName:"Synthetic",treatmentName:"Synthetic",packageName:"Synthetic",price:588,branchName:"Synthetic",appointmentDate:null,appointmentTime:null,pageUrl:null,touch:{}});sheetPayload.secret="";
+const sheetInput={brandId,leadKey:leadId,createdAt:"2026-11-16T00:00:00Z",customerName:"Synthetic",phone:"10000001",email:"native-sheet@example.test",brandName:"GOS Beauty",formName:"Synthetic",treatmentName:"Synthetic",packageName:"Synthetic",price:588,branchName:"Synthetic",appointmentDate:null,appointmentTime:null,pageUrl:null,touch:{}};
+const sheetPayload=p.buildGoogleSheetsLeadPayload(sheetInput);sheetPayload.secret="";
 async function nativeScenario(options={}) {
   const calls=[],intents=[];
   const headers=[...p.GOOGLE_SHEETS_LEAD_HEADERS,...(options.missingIdentity?[]:["Omni Lead ID"])];
@@ -88,16 +89,57 @@ async function nativeScenario(options={}) {
     const decoded=decodeURIComponent(url);
     if(decoded.includes("!1:1"))return{ok:true,json:async()=>({values:[headers]})};
     if(decoded.includes("!Z2:Z5000"))return{ok:true,json:async()=>({values:options.existing??[]})};
+    if(/!O\d+\?/.test(decoded))return{ok:true,json:async()=>({values:[[options.campaign ?? ""]]})};
     if(decoded.includes("!J"))return{ok:true,json:async()=>({values:[[options.phone??"10000001"]]})};
     throw Error(`Unexpected synthetic Google read ${decoded}`);
   };
   const module=loader({"@/lib/integrations/googleSheetsOAuth":{getGoogleSheetsOAuthStatus:async()=>({writeEnabled:true}),getGoogleSheetsOAuthAccessToken:async()=>"synthetic-token"},"@/lib/integrations/googleSheetsLeadSync":p,"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>true,createSupabaseAdminClient:()=>({from:()=>query})}}, {fetch:fakeFetch})("src/lib/integrations/googleSheetsLeadNative.ts");
-  const result=await module.deliverCapturedLeadToNativeSheet({brandId,payload:sheetPayload,pinnedTarget:options.pinnedTarget??null,reconcileOnly:options.reconcileOnly??false,beforeAppend:async(target)=>{intents.push(target);return!options.lostLease}});
+  const result=await module.deliverCapturedLeadToNativeSheet({brandId,payload:options.payload??sheetPayload,pinnedTarget:options.pinnedTarget??null,reconcileOnly:options.reconcileOnly??false,beforeAppend:async(target)=>{intents.push(target);return!options.lostLease}});
   return {result,calls,intents,posts:calls.filter(c=>c.init.method==="POST")};
 }
 await test("native delivery persists intent before one routed atomic append",async()=>{
   const run=await nativeScenario();assert.equal(run.result.status,"delivered",JSON.stringify(run));assert.equal(run.posts.length,1);assert.equal(run.intents.length,1);assert.equal(run.result.updatedRange,"'GOS Beauty'!A12:Z12");
   const row=JSON.parse(run.posts[0].init.body).requests[0].appendCells.rows[0].values.map(c=>c.userEnteredValue?.stringValue);assert.equal(row[25],`lead_${leadId}`);assert.equal(row[20],"GOS Beauty");assert.equal(row[13],"native-sheet@example.test","GOS Email column N");
+});
+const promotion = {version:1, promotionId:uuid("b"), partnerId:uuid("c"), kind:"koc", displayName:"Demo · WhatsApp", showPartnerName:true, templatePageId:null};
+const partnerPayload = p.buildGoogleSheetsLeadPayload({...sheetInput, partnerIdentity:promotion, touch:{utm_source:"google",utm_campaign:"Google Search"}});
+await test("dedicated GOS lead writes one server-owned campaign and preserves its traffic snapshot", async()=>{
+  const run=await nativeScenario({payload:partnerPayload});
+  const cells=JSON.parse(run.posts[0].init.body).requests[0].appendCells.rows[0].values;
+  assert.equal(cells[14].userEnteredValue.stringValue,partnerPayload.campaignAd);
+  assert.equal(cells[13].userEnteredValue.stringValue,sheetInput.email);
+  assert.equal(cells[25].userEnteredValue.stringValue,`lead_${leadId}`);
+  assert.equal(partnerPayload.source,"Partner / KOC");
+  const forged=p.buildGoogleSheetsLeadPayload({...sheetInput,touch:{utm_campaign:partnerPayload.campaignAd}});
+  assert.match(forged.campaignAd,/^UTM · GOSPARTNER-/);
+  assert.throws(()=>p.alignLeadRowToDestinationHeaders(p.GOOGLE_SHEETS_LEAD_HEADERS.filter(h=>h!=="Campaign / 廣告"),partnerPayload),/缺少 Campaign/);
+});
+await test("lost append response requires matching campaign as well as ID and phone", async()=>{
+  const accepted=await nativeScenario({payload:partnerPayload,existing:[[leadId]],reconcileOnly:true,campaign:partnerPayload.campaignAd});
+  assert.equal(accepted.result.status,"delivered");assert.equal(accepted.posts.length,0);
+  const changed=await nativeScenario({payload:partnerPayload,existing:[[leadId]],reconcileOnly:true,campaign:"Google Search"});
+  assert.equal(changed.result.code,"destination_partner_campaign_mismatch");assert.equal(changed.posts.length,0);
+});
+await test("partner report joins accepted capture to Sheet first touch and stage dates across months",()=>{
+  const partner={identity:promotion,formId,brandId};
+  const record={formId, phone:"+85210000001",day:"2026-10-30",campaign:partnerPayload.campaignAd,status:"delivered",errorCode:null};
+  const parser=loader()("src/lib/marketing/googleSheetsMetricParser.ts");
+  const headers=["品牌","Account","電話","Created At","最後更新日期","Campaign / 廣告","跟進狀態","確認到店日期","預約日期","療程項目"];
+  const row=(phone,date,updated,campaign,status,show)=>["GOS Beauty","GOS Beauty",phone,date,updated,campaign,status,show,"2026-11-05","Demo"];
+  const {groups}=parser.buildLeadSheetGroups({headers,brands:[{id:brandId,name:"GOS Beauty",slug:"gos-beauty"}],sourceBrandId:brandId,rows:[
+    row("10000001","2026-10-30","2026-10-30",record.campaign,"待跟進",""),
+    row("10000001","2026-11-01","2026-11-01","Google","已預約",""),
+    row("10000001","2026-11-05","2026-11-05","Google","show","2026-11-05"),
+    row("10000002","2026-11-03","2026-11-03",record.campaign,"待跟進",""), // Sheet-only marker
+    row("10000003","2026-10-15","2026-10-15","Google","待跟進",""),
+    row("10000003","2026-11-01","2026-11-01",record.campaign,"已預約",""),
+  ]});
+  assert.equal(groups.find(g=>g.key.endsWith("10000001")).sourceLabel,"Partner / KOC");
+  const math=loader()("src/lib/acquisition/partnerPerformance.ts");
+  const deliveries=[record,record,{...record,phone:"10000004",day:"2026-11-06"},{...record,phone:"10000003",day:"2026-11-01"},{...record,day:"2026-11-03",status:"retry"},{...record,day:"2026-11-03",status:"skipped",errorCode:"duplicate_lead"}];
+  const result=(start,end)=>math.reconcilePartnerPerformance([partner],deliveries,groups,start,end).get(promotion.promotionId);
+  assert.deepEqual(result("2026-10-01","2026-10-31"),{leads:1,bookings:0,shows:0,awaitingSheet:0,unverified:0});
+  assert.deepEqual(result("2026-11-01","2026-11-30"),{leads:0,bookings:1,shows:1,awaitingSheet:2,unverified:1});
 });
 await test("existing matching ID reconciles without issuing append",async()=>{
   const run=await nativeScenario({existing:[[""],[`lead_${leadId}`]],reconcileOnly:true});assert.equal(run.result.status,"delivered");assert.equal(run.posts.length,0);assert.equal(run.intents.length,0);
@@ -173,15 +215,19 @@ const next=native("next/server");
 let adminReady=true,persisted=[],background=[],replayedReceipt=null,receiptExpectedHash=null,routeError=null,scheduleFailure=false;
 const form={id:formId,public_form_token:"synthetic-form",brand_id:brandId,status:"active",allowed_domains:["https://example.test"],default_treatment_id:treatmentId,default_package_id:packageId,default_branch_id:branchId,form_name:"Synthetic",package_selection_mode:"fixed",conversion_mode:"thank_you_redirect",success_redirect_url:"https://example.test/thanks"};
 let routeBrandSlug = "gos";
+const partnerSlug="gos-partner-"+promotion.promotionId.replace(/-/g, "");
+const partnerFormToken="gos-partner-registry-v1-koc-"+promotion.promotionId.replace(/-/g, "");
+const partnerPage={id:uuid("d"),brand_id:brandId,form_id:formId,slug:partnerSlug,status:"published"};
+const partnerReceipt={response_json:{form:{id:formId,brand_id:brandId,public_form_token:partnerFormToken},page:{...partnerPage,content_json:{partner_offer_v1:promotion}}}};
 const routeDb={from(table){const q={select(){return q},eq(){return q},order(){return q},single(){return q},maybeSingle(){return q},then(resolve,reject){
-  const data=table==="forms"?form:table==="form_branches"?[{branch_id:branchId,is_default:true,is_active:true}]:table==="packages"?{id:packageId,treatment_id:treatmentId,name:"Synthetic",promo_price:588,currency:"HKD",payment_required:false}:table==="treatments"?{id:treatmentId,brand_id:brandId,name:"Synthetic"}:table==="branches"?{id:branchId,brand_id:brandId,name:"Synthetic"}:table==="brands"?{slug:routeBrandSlug,name:"Synthetic Brand"}:null;
+  const data=table==="acquisition_operation_receipts"?partnerReceipt:table==="landing_pages"?partnerPage:table==="forms"?form:table==="form_branches"?[{branch_id:branchId,is_default:true,is_active:true}]:table==="packages"?{id:packageId,treatment_id:treatmentId,name:"Synthetic",promo_price:588,currency:"HKD",payment_required:false}:table==="treatments"?{id:treatmentId,brand_id:brandId,name:"Synthetic"}:table==="branches"?{id:branchId,brand_id:brandId,name:"Synthetic"}:table==="brands"?{slug:routeBrandSlug,name:"Synthetic Brand"}:null;
   return Promise.resolve({data,error:null}).then(resolve,reject);
 }};return q;}};
-const route=loader({"next/server":{...next,after:fn=>{if(scheduleFailure)throw Error("Synthetic scheduler unavailable");background.push(fn)}},"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>adminReady,createSupabaseAdminClient:()=>routeDb},"@/lib/capture/publicCapture":{...capture,readPublicCaptureReceipt:async(input)=>{if(replayedReceipt&&receiptExpectedHash&&input.requestHash!==receiptExpectedHash)throw new capture.PublicCaptureError("capture_idempotency_conflict");return replayedReceipt;},persistPublicCapture:async(input)=>{if(routeError)throw new capture.PublicCaptureError(routeError);persisted.push(input);return{response,replayed:false};}},"@/lib/capture/leadDelivery":{processPublicLeadDeliveries:async()=>{throw Error("Only an explicitly invoked background fixture may deliver");}}})("src/app/api/public/leads/route.ts");
+const route=loader({"@/lib/data/landingPageStore":{getPublishedLandingPageBySlug:async slug=>slug===partnerSlug?{id:partnerPage.id,brandId,formId}:null},"next/server":{...next,after:fn=>{if(scheduleFailure)throw Error("Synthetic scheduler unavailable");background.push(fn)}},"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>adminReady,createSupabaseAdminClient:()=>routeDb},"@/lib/capture/publicCapture":{...capture,readPublicCaptureReceipt:async(input)=>{if(replayedReceipt&&receiptExpectedHash&&input.requestHash!==receiptExpectedHash)throw new capture.PublicCaptureError("capture_idempotency_conflict");return replayedReceipt;},persistPublicCapture:async(input)=>{if(routeError)throw new capture.PublicCaptureError(routeError);persisted.push(input);return{response,replayed:false};}},"@/lib/capture/leadDelivery":{processPublicLeadDeliveries:async()=>{throw Error("Only an explicitly invoked background fixture may deliver");}}})("src/app/api/public/leads/route.ts");
 const validBody={form_token:"synthetic-form",submission_id:uuid("b"),customer_name:"Synthetic",phone:"10000001",email:"  form+receipt@example.test  ",treatment_id:treatmentId,package_id:packageId,branch_id:branchId,appointment_date:"2026-11-20",appointment_time:"14:00",payment_option:"booking_only",legalConsentAccepted:true,submitted_touch_json:{current_page_url:"https://example.test/campaign?utm_source=meta&utm_medium=paid&utm_campaign=synthetic",utm_source:"meta",utm_medium:"paid",utm_campaign:"synthetic"}};
 let ip=1;
-async function request(body=validBody) {return route.POST(new next.NextRequest("https://example.test/api/public/leads",{method:"POST",headers:{"content-type":"application/json",origin:"https://example.test","x-forwarded-for":`203.0.113.${ip++}`},body:JSON.stringify(body)}));}
-const envBefore={NODE_ENV:process.env.NODE_ENV,ALYSSA_E2E_FIXTURES:process.env.ALYSSA_E2E_FIXTURES,GOOGLE_SHEETS_SYNC_ENABLED:process.env.GOOGLE_SHEETS_SYNC_ENABLED,GOOGLE_SHEETS_WEBHOOK_SECRET:process.env.GOOGLE_SHEETS_WEBHOOK_SECRET};
+async function request(body=validBody,headers={}) {return route.POST(new next.NextRequest("https://example.test/api/public/leads",{method:"POST",headers:{"content-type":"application/json",origin:"https://example.test","x-forwarded-for":`203.0.113.${ip++}`,...headers},body:JSON.stringify(body)}));}
+const envBefore={GOS_PARTNER_PUBLIC_ORIGIN:process.env.GOS_PARTNER_PUBLIC_ORIGIN,NODE_ENV:process.env.NODE_ENV,ALYSSA_E2E_FIXTURES:process.env.ALYSSA_E2E_FIXTURES,GOOGLE_SHEETS_SYNC_ENABLED:process.env.GOOGLE_SHEETS_SYNC_ENABLED,GOOGLE_SHEETS_WEBHOOK_SECRET:process.env.GOOGLE_SHEETS_WEBHOOK_SECRET};
 process.env.NODE_ENV="production";delete process.env.ALYSSA_E2E_FIXTURES;process.env.GOOGLE_SHEETS_SYNC_ENABLED="true";process.env.GOOGLE_SHEETS_WEBHOOK_SECRET="synthetic-never-persist";
 try {
   await test("production missing database rejects rather than faking accepted registration",async()=>{
@@ -241,6 +287,30 @@ try {
     scheduleFailure=true;const before=persisted.length;
     try {const result=await request();assert.equal(result.status,201);assert.equal(persisted.length,before+1);}
     finally {scheduleFailure=false;}
+  });
+  for (const origin of ["https://draft.gosbeauty.com", "https://go.beautytrialhk.com"]) await test("only a dedicated page accepted by the server can add the referral; traffic attribution survives on " + origin,async()=>{
+    process.env.GOS_PARTNER_PUBLIC_ORIGIN=origin;
+    const before=persisted.length;
+    form.public_form_token=partnerFormToken;
+    const body={...validBody,form_token:partnerFormToken,submitted_touch_json:{utm_source:"google",utm_medium:"cpc",utm_campaign:"search",current_page_url:origin+"/lp/"+partnerSlug}};
+    try {
+      assert.equal((await request(body,{origin,referer:origin+"/register"})).status,403);
+      assert.equal((await request(body,{origin,referer:origin+"/lp/ordinary-page"})).status,403);
+      assert.equal((await request(body,{origin})).status,403);
+      partnerPage.status="draft";
+      assert.equal((await request(body,{origin,referer:origin+"/lp/"+partnerSlug})).status,403);
+      partnerPage.status="published";
+      const accepted=await request(body,{origin,referer:origin+"/lp/"+partnerSlug});
+      assert.equal(accepted.status,201,JSON.stringify(await accepted.json()));
+      assert.equal(persisted.length,before+1);
+      const envelope=persisted.at(-1);
+      assert.deepEqual(envelope.snapshot.raw_payload_json.partner_offer_v1,promotion);
+      assert.equal(envelope.snapshot.utm_source,"google");assert.equal(envelope.snapshot.utm_campaign,"search");
+      assert.equal(envelope.delivery.payload.campaignAd,partnerPayload.campaignAd);
+    } finally {form.public_form_token=validBody.form_token;partnerPage.status="published";}
+    const ordinary=await request({...validBody,koc_code:"demo",partner_offer_v1:promotion,submitted_touch_json:{utm_source:"google",utm_campaign:partnerPayload.campaignAd}});
+    assert.equal(ordinary.status,201);assert.equal(persisted.at(-1).snapshot.raw_payload_json.partner_offer_v1,undefined);
+    assert.match(persisted.at(-1).delivery.payload.campaignAd,/^UTM · GOSPARTNER-/);
   });
 } finally {for(const[k,v]of Object.entries(envBefore)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 await test("native Wix email-only bookings keep the submitted email, Hong Kong time and immutable source", async () => {

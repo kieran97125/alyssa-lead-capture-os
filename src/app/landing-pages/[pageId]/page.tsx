@@ -1,3 +1,6 @@
+import { GOS_SHARED_TEMPLATE } from "@/lib/acquisition/gosTreatmentLibrary";
+import { PartnerBannerRecovery } from "@/components/acquisition/PartnerBannerRecovery";
+import { isPartnerToken, parsePartnerToken } from "@/lib/acquisition/partnerPromotion";
 import { randomUUID } from "node:crypto";
 import type { ReactNode } from "react";
 import Link from "next/link";
@@ -11,7 +14,7 @@ import { SystemDetails } from "@/components/system/SystemDetails";
 import { saveLandingPageDraftAction, saveAndPreviewLandingPageAction, publishLandingPageAction } from "./actions";
 import { getConfigurationData, getBrand, getTreatment, getPackage, getBranch, packagePriceLabel } from "@/lib/data/configuration";
 import { getResolvedLandingPageContentSections } from "@/lib/data/landingPages";
-import { getPublicLandingPageUrl } from "@/lib/data/appUrl";
+import { getCampaignLandingPageUrl } from "@/lib/data/appUrl";
 import { getLandingPageEditorState } from "@/lib/data/landingPageStore";
 import { requireModuleAccess } from "@/lib/security/internalAccessServer";
 
@@ -28,8 +31,12 @@ export default async function LandingPageConfigPage({ params, searchParams }: {
   if (!editor) notFound();
   const { page } = editor;
   const form = config.forms.find(f => f.id === page.formId) ?? config.forms.find(f => f.publicFormToken === page.formToken);
-  const forms = config.forms.filter(f => f.brandId === page.brandId && (f.status === "active" || f.id === form?.id));
-  const publishedUrl = editor.publishedSlug ? getPublicLandingPageUrl(editor.publishedSlug) : null;
+  const partnerForm = isPartnerToken(form?.publicFormToken);
+  const promotionId = parsePartnerToken(form?.publicFormToken)?.promotionId;
+  const canDesignateTemplate = !partnerForm && getBrand(config, page.brandId)?.slug === "gos-beauty";
+  const forms = config.forms.filter(f => f.brandId === page.brandId &&
+    (partnerForm ? f.id === form?.id : !isPartnerToken(f.publicFormToken) && (f.status === "active" || f.id === form?.id)));
+  const publishedUrl = editor.publishedSlug ? getCampaignLandingPageUrl(editor.publishedSlug, page.templateName) : null;
   const disabled = !editor.canPersist || page.status === "archived";
   return <main className="alyssa-shell">
     <AppNav />
@@ -38,17 +45,18 @@ export default async function LandingPageConfigPage({ params, searchParams }: {
         <Link href="/campaigns?tab=pages" className="text-sm font-semibold text-system-muted-foreground hover:text-system-primary">← 表格及廣告頁</Link>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div><p className="alyssa-kicker">編輯廣告頁</p><h1 className="mt-2 text-2xl font-bold text-system-foreground">{page.title}</h1></div>
-          {publishedUrl ? <a href={publishedUrl} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-system-primary underline underline-offset-4">查看目前公開頁 ↗</a> : <span className="rounded-full bg-system-muted px-3 py-1 text-sm text-system-muted-foreground">尚未發布</span>}
+          {publishedUrl ? <a href={publishedUrl} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-system-primary underline underline-offset-4">查看目前公開頁 ↗</a> : <span className="rounded-full bg-system-muted px-3 py-1 text-sm text-system-muted-foreground">{editor.publishedSlug ? "待設定 GOS Beauty 專屬網域" : "尚未發布"}</span>}
         </div>
         <p className="text-sm leading-6 text-system-muted-foreground">修改內容後，先儲存並預覽；確認好再{publishedUrl ? "更新公開頁" : "發布"}。</p>
         {typeof query?.builder_status === "string" ? <p role="status" className="rounded-[var(--radius-control)] border border-system-border bg-system-card p-3 text-sm">{query.builder_status}</p> : null}
         {disabled ? <p role="status" className="text-sm font-semibold text-system-destructive">{page.status === "archived" ? "此頁已封存，請先返回列表還原。" : editor.statusMessage}</p> : null}
       </header>
-      <LandingPageEditorForm key={`${page.id}-${editor.revision}`} saveAction={saveLandingPageDraftAction} previewAction={saveAndPreviewLandingPageAction} publishAction={publishLandingPageAction} disabled={disabled} published={Boolean(publishedUrl)}>
+      {promotionId && !disabled && <PartnerBannerRecovery promotionId={promotionId}/>}
+      <LandingPageEditorForm key={`${page.id}-${editor.revision}`} saveAction={saveLandingPageDraftAction} previewAction={saveAndPreviewLandingPageAction} publishAction={publishLandingPageAction} disabled={disabled} published={Boolean(editor.publishedSlug)}>
         <input type="hidden" name="pageId" value={page.id} />
         <input type="hidden" name="expectedRevision" value={editor.revision} />
         <input type="hidden" name="requestId" value={randomUUID()} />
-        <input type="hidden" name="templateName" value={page.templateName} />
+        {!canDesignateTemplate && <input type="hidden" name="templateName" value={page.templateName} />}
         <input type="hidden" name="testingStatus" value={page.testingStatus} />
         {(["painPoints", "benefits", "trustItems"] as const).flatMap(key => page[key].map((value, i) => <input key={`${key}-${i}`} type="hidden" name={key} value={value} />))}
         {page.sections.map((item, i) => <span hidden key={`section-${i}`}><input name="sectionTitles" value={item.title} readOnly /><input name="sectionBodies" value={item.body} readOnly /></span>)}
@@ -72,8 +80,16 @@ export default async function LandingPageConfigPage({ params, searchParams }: {
             <LandingPageImageField label="登記區圖片" name="treatmentImageUrl" value={page.treatmentImageUrl} guidance="放在登記表格旁的療程圖片。" />
           </div>
         </EditorSection>
-        <EditorSection title="4. 更多內容" description="按需要加入療程介紹、圖片或常見問題，亦可調整次序。"><LandingPageSectionBuilder initialSections={getResolvedLandingPageContentSections(page)} /></EditorSection>
-        <EditorSection title="5. 登記表格" description="優惠、分店及登記設定會跟隨所選表格。">
+        <EditorSection title="4. 更多內容" description="按需要加入療程介紹、圖片或常見問題，亦可調整次序。"><LandingPageSectionBuilder initialSections={getResolvedLandingPageContentSections(page)} />
+          {canDesignateTemplate && <label className="grid gap-2 text-sm font-medium">合作頁共用設定
+            <select name="templateName" defaultValue={page.templateName} className="min-h-10 rounded-[var(--radius-control)] border border-system-border bg-system-card px-3">
+              <option value={page.templateName === GOS_SHARED_TEMPLATE ? "offer-landing-page" : page.templateName}>只用於此頁</option>
+              <option value={GOS_SHARED_TEMPLATE}>已核對，可供同一療程嘅合作頁沿用</option>
+            </select>
+            <span className="text-xs font-normal text-system-muted-foreground">共用步驟、圖片集及 FAQ。請先移除價格、限時條款及個別合作人內容。之後建立嘅草稿會複製儲存嗰一版。</span>
+          </label>}
+        </EditorSection>
+        <EditorSection title="5. 登記表格" description={partnerForm ? "此頁綁定專屬合作人表格。如需另一個方案，可在合作優惠建立新頁。" : "優惠、分店及登記設定會跟隨所選表格。"}>
           <LandingPageFormChoice initialFormId={form?.id ?? ""} options={forms.map(item => ({
             id: item.id, name: item.formName, active: item.status === "active",
             summary: [getBrand(config, item.brandId)?.name, getTreatment(config, item.defaultTreatmentId)?.name, packagePriceLabel(getPackage(config, item.defaultPackageId)), getBranch(config, item.defaultBranchId)?.name].filter(Boolean).join(" · "),

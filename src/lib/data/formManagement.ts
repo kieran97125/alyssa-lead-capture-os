@@ -3,6 +3,8 @@ import { z } from "zod";
 import { alyssaDefaultForm } from "@/lib/data/alyssaConfig";
 import { getBranch, getBrand, getConfigurationData, getPackage, getTreatment, type ConfigurationData, type FormSetting } from "@/lib/data/configuration";
 import { buildBrandSuccessRedirectUrl, getBrandLaunchDefaults, getOfferValueForRedirect, getTreatmentSlugForRedirect, isValidBrandSuccessRedirectUrl } from "@/lib/data/brandDefaults";
+import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
+import { getGosPartnerOrigin } from "@/lib/acquisition/gosPartnerBrand";
 import { getPublicBaseUrl } from "@/lib/data/appUrl";
 import { managedFormSchema, normalizePlacementUrl, type ManagedFormPlacementKind } from "@/lib/acquisition/managedFormSchema";
 import { createSupabaseAdminClient, hasSupabaseAdminEnv } from "@/lib/supabase/admin";
@@ -62,7 +64,7 @@ export async function getFormByIdOrSlug(formId: string) {
   return { form: findForm(config, formId), config };
 }
 
-function preparePayload(config: ConfigurationData, input: ManagedFormInput, existing?: FormSetting): { ok: true; payload: ManagedFormRpcPayload } | { ok: false; message: string } {
+function preparePayload(config: ConfigurationData, input: ManagedFormInput, existing?: FormSetting, gosPartner = false): { ok: true; payload: ManagedFormRpcPayload } | { ok: false; message: string } {
   const parsed = managedFormSchema.safeParse({ ...input, allowedDomains: input.allowedDomains.join("\n"), placementKind: input.placementKind ?? existing?.placementKind ?? "unspecified", placementUrl: input.placementUrl ?? existing?.placementUrl ?? "" });
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? "請檢查表格設定。" };
   const values = parsed.data;
@@ -85,7 +87,11 @@ function preparePayload(config: ConfigurationData, input: ManagedFormInput, exis
   const placementUrl = values.placementUrl ? normalizePlacementUrl(values.placementUrl) : null;
   const domains = new Set(parsedDomains.domains);
   if (placementUrl) domains.add(new URL(placementUrl).origin);
-  if (values.placementKind === "landing_page" || values.placementKind === "both") {
+  if (gosPartner || isPartnerToken(existing?.publicFormToken)) {
+    domains.clear();
+    const brandedOrigin = getGosPartnerOrigin();
+    if (brandedOrigin) domains.add(brandedOrigin);
+  } else if (values.placementKind === "landing_page" || values.placementKind === "both") {
     const publicOrigin = normalizeOrigin(getPublicBaseUrl());
     if (!publicOrigin || publicOrigin.includes("YOUR_PRODUCTION_DOMAIN".toLowerCase())) return { ok: false, message: "登記頁網址未設定好，請聯絡管理員。" };
     domains.add(publicOrigin);
@@ -116,8 +122,8 @@ function preparePayload(config: ConfigurationData, input: ManagedFormInput, exis
   } };
 }
 /** Authoritative scoped preparation shared with transactional form + page creation. */
-export async function prepareManagedFormPayload(input: ManagedFormInput): Promise<{ ok: true; payload: ManagedFormRpcPayload } | { ok: false; message: string }> {
-  try { return preparePayload(await getConfigurationData({ strict: true }), input); }
+export async function prepareManagedFormPayload(input: ManagedFormInput, options?: { gosPartner: boolean }): Promise<{ ok: true; payload: ManagedFormRpcPayload } | { ok: false; message: string }> {
+  try { return preparePayload(await getConfigurationData({ strict: true }), input, undefined, options?.gosPartner); }
   catch { return { ok: false, message: unavailableMessage }; }
 }
 
@@ -164,6 +170,7 @@ export async function updateForm(formId: string, input: ManagedFormInput): Promi
   try {
     const { config, form } = await getFormByIdOrSlug(formId);
     if (!form) return { ok: false, message: "找不到可管理的表格。" };
+    if (isPartnerToken(form.publicFormToken)) return { ok: false, message: "合作頁的療程及表格已綁定。請在合作優惠建立另一個方案。" };
     const prepared = preparePayload(config, input, form);
     return prepared.ok ? mutate("update", form.id, input.expectedRevision, undefined, prepared.payload, "表格設定已儲存。") : prepared;
   } catch { return { ok: false, message: unavailableMessage }; }
@@ -172,6 +179,9 @@ async function lifecycle(operation: "duplicate" | "archive" | "restore" | "delet
   try {
     const { form } = await getFormByIdOrSlug(formId);
     if (!form) return { ok: false, message: "找不到可管理的表格。" };
+    if (isPartnerToken(form.publicFormToken) && (operation === "duplicate" || operation === "delete")) {
+      return { ok: false, message: "請透過合作優惠建立新頁，或封存現有表格以停止登記。" };
+    }
     const messages = { duplicate: "表格已複製。", archive: "表格已封存，會停止接收新登記。", restore: "表格已恢復，可以接收登記。", delete: "未使用的表格已永久刪除。" };
     return mutate(operation, form.id, options.expectedRevision, operation === "duplicate" ? options.requestId ?? randomUUID() : undefined, {}, messages[operation]);
   } catch { return { ok: false, message: unavailableMessage }; }

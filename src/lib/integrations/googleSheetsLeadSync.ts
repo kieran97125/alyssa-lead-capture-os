@@ -1,3 +1,4 @@
+import { partnerCampaignLabel, usesPartnerCampaignNamespace, type PartnerIdentity } from "@/lib/acquisition/partnerPromotion";
 import type { TouchPayload } from "@/lib/attribution/types";
 import {
   campaignDisplayLabel,
@@ -25,6 +26,7 @@ export type LeadSheetSyncInput = {
   appointmentTime: string | null;
   pageUrl: string | null;
   touch: TouchPayload;
+  partnerIdentity?: PartnerIdentity | null;
 };
 
 export const GOOGLE_SHEETS_LEAD_SCHEMA_VERSION = "lead.v6";
@@ -278,6 +280,9 @@ export function buildGoogleSheetsLeadPayload(
   const touch = input.touch;
   const pageUrl = preferredPageUrl(touch) || input.pageUrl || "";
   const createdAt = formatHongKongDate(input.createdAt);
+  const trafficCampaign = formatCampaignAd(touch);
+  const campaignAd = input.partnerIdentity ? partnerCampaignLabel(input.partnerIdentity)
+    : usesPartnerCampaignNamespace(trafficCampaign) ? `UTM · ${trafficCampaign}` : trafficCampaign;
   const fields = {
     // Account-first Sheet stores calendar dates only. A starts at Created At
     // and later changes only when the operator changes the follow-up status.
@@ -304,8 +309,8 @@ export function buildGoogleSheetsLeadPayload(
     appointmentDate: input.appointmentDate || "",
     appointmentTime: input.appointmentTime || "",
     confirmedShowDate: "",
-    source: formatSource(touch),
-    campaignAd: formatCampaignAd(touch),
+    source: input.partnerIdentity ? `Partner / ${input.partnerIdentity.kind.toUpperCase()}` : formatSource(touch),
+    campaignAd,
     pageUrl,
     lastFollowUpAt: "",
     leadKey: input.leadKey,
@@ -357,7 +362,7 @@ export function buildGoogleSheetsLeadPayload(
   };
 }
 
-function canonicalHeader(value: string) {
+export function canonicalLeadSheetHeader(value: string) {
   return value
     .trim()
     .replace(/\u00a0/g, " ")
@@ -388,7 +393,7 @@ export function alignLeadRowToDestinationHeaders(
 ) {
   const valueByHeader = new Map(
     payload.headers.map((header, index) => [
-      canonicalHeader(header),
+      canonicalLeadSheetHeader(header),
       payload.rowValues[index] ?? "",
     ])
   );
@@ -397,10 +402,10 @@ export function alignLeadRowToDestinationHeaders(
   // Legacy destinations without this optional header retain their wire layout.
   const stableLeadKey = payload.leadKey.trim();
   valueByHeader.set(
-    canonicalHeader("Omni Lead ID"),
+    canonicalLeadSheetHeader("Omni Lead ID"),
     stableLeadKey ? `lead_${stableLeadKey.replace(/^lead_/, "")}` : ""
   );
-  const normalizedDestinationHeaders = destinationHeaders.map(canonicalHeader);
+  const normalizedDestinationHeaders = destinationHeaders.map(canonicalLeadSheetHeader);
   const duplicateHeaders = normalizedDestinationHeaders.filter(
     (header, index) =>
       header &&
@@ -416,14 +421,17 @@ export function alignLeadRowToDestinationHeaders(
   }
 
   const destinationHeaderSet = new Set(normalizedDestinationHeaders);
-  if (payload.email && canonicalHeader(payload.brand) === "gos beauty" && !destinationHeaderSet.has("email")) {
+  if (usesPartnerCampaignNamespace(payload.campaignAd || "") && !destinationHeaderSet.has(canonicalLeadSheetHeader("Campaign / 廣告"))) {
+    throw new Error("合作登記缺少 Campaign / 廣告 欄，未能核對推薦來源。");
+  }
+  if (payload.email && canonicalLeadSheetHeader(payload.brand) === "gos beauty" && !destinationHeaderSet.has("email")) {
     throw new Error("GOS Beauty 工作表缺少 Email 欄，未能寫入電郵地址。");
   }
-  if (destinationHeaderSet.has(canonicalHeader("Omni Lead ID")) && !stableLeadKey) {
+  if (destinationHeaderSet.has(canonicalLeadSheetHeader("Omni Lead ID")) && !stableLeadKey) {
     throw new Error("Google Sheet Lead 缺少穩定來源 ID，寫入已安全停止。");
   }
   const missingHeaders = REQUIRED_OPERATIONAL_HEADERS.filter(
-    (header) => !destinationHeaderSet.has(canonicalHeader(header))
+    (header) => !destinationHeaderSet.has(canonicalLeadSheetHeader(header))
   );
   if (missingHeaders.length > 0) {
     throw new Error(

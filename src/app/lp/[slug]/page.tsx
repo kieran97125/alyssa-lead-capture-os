@@ -1,7 +1,9 @@
 import { LandingPageView } from "@/components/acquisition/LandingPageView";
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
+import { isPartnerMediaPath } from "@/lib/acquisition/partnerPromotion";
+import { getGosPartnerOrigin, getGosPartnerUrl, gosPartnerTemplate, gosPartnerMetadata, gosBrandName, gosSharedRegistrationOrigin } from "@/lib/acquisition/gosPartnerBrand";
 import { getConfigurationData } from "@/lib/data/configuration";
 import {
   PUBLIC_ATTRIBUTION_COOKIE_NAME,
@@ -164,6 +166,17 @@ export async function generateMetadata({
     getCanonicalLandingPageSlug(slug)
   );
 
+  const brandedOrigin = getGosPartnerOrigin();
+  const isGosHost = Boolean(brandedOrigin && brandedOrigin !== gosSharedRegistrationOrigin && brandedOrigin === await getRequestOrigin());
+  if (page?.templateName === gosPartnerTemplate || isGosHost) {
+    if (!page || page.templateName !== gosPartnerTemplate || !brandedOrigin) {
+      return gosPartnerMetadata(gosBrandName, "療程優惠及登記");
+    }
+    return gosPartnerMetadata(page.heroTitle ? page.heroTitle + " | " + gosBrandName : gosBrandName,
+      page.heroSubtitle || "GOS Beauty 專屬體驗優惠及預約登記", getGosPartnerUrl(page.slug),
+      isPartnerMediaPath(page.heroImageUrl) ? page.heroImageUrl : undefined);
+  }
+
   if (!page) {
     return {
       title: "Campaign Landing Page",
@@ -191,11 +204,23 @@ export default async function PublicLandingPage({
   const query = await searchParams;
   const canonicalSlug = getCanonicalLandingPageSlug(slug);
   const initialQueryString = serializeSearchParams(query);
-  const [proxyAttributionPageUrl, requestOrigin] = await Promise.all([
+  const [proxyAttributionPageUrl, requestOrigin, page, config] = await Promise.all([
     getProxyAttributionPageUrl(initialQueryString),
     getRequestOrigin(),
+    getPublishedLandingPageBySlug(canonicalSlug),
+    getConfigurationData({ unscoped: true, strict: true }),
   ]);
-  const requestPageUrl = getPublicLandingPageUrl(
+  if (!page) notFound();
+  const brandedOrigin = getGosPartnerOrigin();
+  const isGosPartner = page.templateName === gosPartnerTemplate;
+  if (isGosPartner) {
+    const canonical = getGosPartnerUrl(page.slug);
+    if (!canonical) notFound();
+    if (requestOrigin !== brandedOrigin) redirect(canonical + initialQueryString);
+  } else if (brandedOrigin && brandedOrigin !== gosSharedRegistrationOrigin && requestOrigin === brandedOrigin) {
+    notFound();
+  }
+  const requestPageUrl = isGosPartner ? getGosPartnerUrl(page.slug)! + initialQueryString : getPublicLandingPageUrl(
     canonicalSlug,
     initialQueryString,
     requestOrigin
@@ -209,13 +234,6 @@ export default async function PublicLandingPage({
     inlineBootstrapAttribution ?? getServerInitialAttribution(preservedPageUrl);
   const initialAttributionCookieValue =
     getInitialAttributionCookieValue(preservedPageUrl);
-
-  const [page, config] = await Promise.all([
-    getPublishedLandingPageBySlug(canonicalSlug),
-    getConfigurationData({ unscoped: true, strict: true }),
-  ]);
-
-  if (!page) notFound();
 
   return <LandingPageView page={page} config={config} initialQueryString={initialQueryString}
     preservedPageUrl={preservedPageUrl} inlineBootstrapAttribution={inlineBootstrapAttribution}

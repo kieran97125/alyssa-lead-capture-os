@@ -1,3 +1,4 @@
+import { sheetPartnerKind } from "@/lib/acquisition/partnerPromotion";
 import { applyLeadPendingAppointmentAuthority, type LeadPendingAppointmentAuthority } from "@/lib/marketing/leadPendingAppointmentAuthority";
 import { applyLeadArrivalOutcomeAuthority, arrivalOutcomeAuthorityError, type LeadArrivalOutcomeAuthority } from "@/lib/marketing/leadArrivalOutcomeAuthority";
 import type { LeadFunnelEventLedgerTable } from "@/lib/marketing/leadFunnelEventLedger";
@@ -688,6 +689,8 @@ export function buildLeadSheetGroups(input: {
       valueAt(rawRow, "branch"),
       "未標記分店"
     );
+    const campaignLabel = defaultDimensionLabel(valueAt(rawRow, "campaign"), "未標記 Campaign");
+    const partnerKind = account.id === "gos-beauty" ? sheetPartnerKind(campaignLabel) : null;
     const item = {
       sortValue: createdAtSortValue(createdAt, rowNumber),
       accountId: account.id,
@@ -697,12 +700,9 @@ export function buildLeadSheetGroups(input: {
       treatmentLabel: canonicalTreatment,
       sourceLabel: defaultDimensionLabel(
         valueAt(rawRow, "source"),
-        "未標記來源"
+        partnerKind ? `Partner / ${partnerKind.toUpperCase()}` : "未標記來源"
       ),
-      campaignLabel: defaultDimensionLabel(
-        valueAt(rawRow, "campaign"),
-        "未標記 Campaign"
-      ),
+      campaignLabel,
       branchLabel,
       row: {
         rowNumber,

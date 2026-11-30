@@ -1,3 +1,6 @@
+import { GosPartnerHero } from "@/components/acquisition/GosPartnerHero";
+import { gosBrandName, gosPartnerTemplate } from "@/lib/acquisition/gosPartnerBrand";
+import { isPartnerToken } from "@/lib/acquisition/partnerPromotion";
 import { notFound } from "next/navigation";
 import type { CSSProperties } from "react";
 import { MetaPixelPageView } from "@/components/alyssa/MetaPixelPageView";
@@ -111,7 +114,13 @@ export function LandingPageView({ page, config, preview = false, initialQueryStr
   });
   const themeStyle = publicThemeStyle(theme) as CSSProperties;
   const isIneffable = theme.key === "ineffable" || isIneffableCanonical;
-  const brandDisplayName = isIneffable ? "Ineffable Beauty" : publicBrand.name;
+  const isGosPartner = page.templateName === gosPartnerTemplate;
+  if ((isGosPartner || isPartnerToken(connectedForm.publicFormToken)) &&
+      (!isGosPartner || !isPartnerToken(connectedForm.publicFormToken) || publicBrand.slug !== "gos-beauty" ||
+       connectedForm.brandId !== page.brandId || connectedForm.id !== page.formId ||
+       !("brandId" in selectedTreatment) || selectedTreatment.brandId !== page.brandId || selectedPackage.treatmentId !== selectedTreatment.id ||
+       !("brandId" in selectedBranch) || selectedBranch.brandId !== page.brandId)) notFound();
+  const brandDisplayName = isGosPartner ? gosBrandName : isIneffable ? "Ineffable Beauty" : publicBrand.name;
   const offerCopy = getPublicOfferCopy({
     brandName: brandDisplayName,
     treatmentName: selectedTreatment.name,
@@ -184,6 +193,11 @@ export function LandingPageView({ page, config, preview = false, initialQueryStr
         initialQueryString={initialQueryString}
       />
       </>}
+      {isGosPartner ? (
+        <GosPartnerHero title={heroTitle} description={heroSubtitle} badge={offerBadge}
+          branch={selectedBranch.name} offer={price + " " + selectedPackage.name} cta={ctaText}
+          banner={heroImageUrl} mobileBanner={page.mobileHeroImageUrl} />
+      ) : <>
       <section id="hero" className="relative scroll-mt-6 bg-[radial-gradient(circle_at_18%_10%,#FFF1F7_0,#FFF8FC_34%,#F6F2FF_100%)] px-4 pb-10 pt-6 sm:px-5 sm:pb-14 sm:pt-8">
         <div className="mx-auto grid max-w-7xl items-center gap-7 sm:gap-10 lg:grid-cols-[0.95fr_1.05fr]">
           <MotionReveal>
@@ -274,6 +288,7 @@ export function LandingPageView({ page, config, preview = false, initialQueryStr
         </section>
       </MotionReveal>
 
+      </>}
       <MotionReveal>
         <section id="offer-summary" className="scroll-mt-6 px-4 py-9 sm:px-5 sm:py-12">
           <div className="mx-auto grid max-w-7xl gap-5 sm:gap-8 lg:grid-cols-[0.95fr_1.05fr] lg:items-center">
@@ -319,7 +334,7 @@ export function LandingPageView({ page, config, preview = false, initialQueryStr
       )}
 
       <MotionReveal>
-        <section id="lead-form" className="scroll-mt-6 bg-[#FFF1F7] px-2 py-9 sm:px-5 sm:py-12">
+        <section id="lead-form" className={`scroll-mt-6 px-2 py-9 sm:px-5 sm:py-12 ${isGosPartner ? "bg-[var(--public-soft-bg)]" : "bg-[#FFF1F7]"}`}>
           <div
             className={`mx-auto grid max-w-7xl gap-5 sm:gap-8 ${
               formSideImageUrl ? "lg:grid-cols-[0.92fr_1.08fr]" : ""

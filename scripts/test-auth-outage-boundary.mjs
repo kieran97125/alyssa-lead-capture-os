@@ -21,6 +21,7 @@ function load(path, stubs = {}) {
 const deadline = load("src/lib/supabase/requestDeadline.ts");
 const permissions = load("src/lib/security/workspacePermissions.ts");
 const authConfig = load("src/lib/supabase/authConfig.ts");
+const gosPartnerBrand = load("src/lib/acquisition/gosPartnerBrand.ts");
 const identity = { userId: "synthetic-user", email: "synthetic@example.invalid" };
 const member = { id: "synthetic-member", auth_user_id: identity.userId, email: identity.email, workspace_role: "marketer", status: "active", is_master: false, workspace_id: "synthetic-workspace" };
 const customerWorkspace = { id: member.workspace_id, slug: "fixture-customer", display_name: "Fixture customer", status: "active", is_legacy_customer: true, isolation_status: "pending" };
@@ -118,12 +119,13 @@ test("invitation activation is awaited, bounded and never automatically retried"
   assert.equal(requests.length, 3, "never continue to permission reads or return access after activation timeout");
 });
 
-function proxyFixture({ authOutage = false, memberOutage = false, breakGlass = false, validSigned = false, signedLevel = "admin", platformOperator = false } = {}) {
+function proxyFixture({ authOutage = false, memberOutage = false, breakGlass = false, validSigned = false, signedLevel = "admin", platformOperator = false, gosOrigin = "" } = {}) {
   const rotated = NextResponse.next();
   rotated.cookies.set("sb-synthetic-auth-token", "rotated", { httpOnly: true, sameSite: "lax" });
   const workspace = workspaceFixture(normalResponse).workspace;
   const loaded = load("src/proxy.ts", {
     "next/server": { NextResponse },
+    "@/lib/acquisition/gosPartnerBrand": { ...gosPartnerBrand, getGosPartnerOrigin: () => gosPartnerBrand.getGosPartnerOrigin(gosOrigin) },
     "@/lib/attribution/publicAttributionCookie": {},
     "@/lib/security/routeBoundary": load("src/lib/security/routeBoundary.ts"),
     "@/lib/security/internalAccess": {
@@ -141,6 +143,31 @@ function proxyFixture({ authOutage = false, memberOutage = false, breakGlass = f
   });
   return { proxy: loaded.proxy, rotated };
 }
+
+test("GOS branded origin blocks internal routes and preserves the ordinary host auth boundary", async () => {
+  const { proxy } = proxyFixture({ gosOrigin: "https://go.gosbeauty.com", authOutage: true });
+  for (const path of ["/dashboard", "/login", "/campaigns/partners", "/platform", "/embed/ordinary-form", "/manifest.webmanifest"]) {
+    assert.equal((await proxy(new NextRequest("https://go.gosbeauty.com" + path))).status, 404, path);
+  }
+  const root = await proxy(new NextRequest("https://go.gosbeauty.com/"));
+  assert.equal(new URL(root.headers.get("location")).origin, gosPartnerBrand.gosWebsite);
+  const ordinary = await proxy(new NextRequest("https://synthetic.invalid/dashboard"));
+  assert.equal(new URL(ordinary.headers.get("location")).searchParams.get("error"), "auth_unavailable");
+  assert.equal(ordinary.cookies.get("sb-synthetic-auth-token").value, "rotated");
+});
+
+test("Shared GOS registration host preserves ordinary public and admin route boundaries", async () => {
+  const origin = "https://go.beautytrialhk.com";
+  const baseline = proxyFixture({ authOutage: true });
+  const shared = proxyFixture({ gosOrigin: origin, authOutage: true });
+  for (const path of ["/", "/embed/ordinary-form", "/api/public/leads", "/manifest.webmanifest", "/legal/ineffable/privacy", "/dashboard", "/login", "/campaigns/partners", "/platform"]) {
+    const before = await baseline.proxy(new NextRequest(origin + path));
+    const after = await shared.proxy(new NextRequest(origin + path));
+    assert.equal(after.status, before.status, path);
+    assert.equal(after.headers.get("location"), before.headers.get("location"), path);
+    assert.equal(after.headers.get("x-middleware-next"), before.headers.get("x-middleware-next"), path);
+  }
+});
 
 test("Proxy auth/member outages redirect with preserved rotated cookies and sanitized next", async () => {
   for (const flags of [{ authOutage: true }, { memberOutage: true }]) {

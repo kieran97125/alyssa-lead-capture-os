@@ -143,6 +143,8 @@ function query(table) {
   const q = { select() { return q; }, eq(k, v) { filters.push(row => row[k] === v); return q; }, in(k, vs) { filters.push(row => vs.includes(row[k])); return q; }, order() { return q; }, single() { single = true; return q; }, then(resolve, reject) { const rows = (records[table] || []).filter(row => filters.every(filter => filter(row))); return Promise.resolve({ data: single ? rows[0] ?? null : rows, error: errors.get(table) || null }).then(resolve, reject); } }; return q;
 }
 const publicConfig = load("src/lib/data/publicFormConfig.ts", {
+  "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
+  "@/lib/acquisition/partnerPromotion": load("src/lib/acquisition/partnerPromotion.ts"),
   "server-only": {},
   "next/cache": { unstable_cache: fn => async token => { if (cache.has(token)) return cache.get(token); const result = await fn(token); cache.set(token, result); return result; } },
   "@/lib/data/alyssaConfig": { alyssaDefaultForm: { id: "seed", publicFormToken: "seed-token" }, alyssaBrand: {}, alyssaTreatments: [], alyssaPackages: [], alyssaBranches: [] },

@@ -60,6 +60,16 @@ const brandLegalProfiles: Record<
     | "legalLinkLabel"
   >
 > = {
+  "gos-beauty": {
+    brandName: "GOS Beauty",
+    operatingCompanyName: null,
+    contactLabel: "如有查詢，請透過 GOS Beauty 官方客服渠道聯絡我們。",
+    lastUpdated: "2026年6月",
+    privacyPolicyUrl: "/legal/gos-beauty/privacy",
+    disclaimerUrl: "/legal/gos-beauty/disclaimer",
+    legalPageUrl: null,
+    legalLinkLabel: DEFAULT_SINGLE_LEGAL_LINK_LABEL,
+  },
   alyssa: {
     brandName: "Alyssa",
     operatingCompanyName: "Alyssa Group Limited",

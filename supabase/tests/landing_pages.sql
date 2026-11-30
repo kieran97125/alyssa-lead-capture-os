@@ -175,3 +175,45 @@ DO $$ BEGIN
 END; $$;
 ROLLBACK;
 SELECT 'PASS: LP snapshots/CAS/atomic publication/form validation/archival/compound rollback/permissions' AS result;
+
+-- Disposable acquisition fixture, executed under the same role as the server.
+BEGIN;
+SELECT acquisition_fixture.ensure_seed();
+SET LOCAL ROLE service_role;
+DO $$
+DECLARE
+  request_id uuid := 'f2555555-1111-4111-8111-111111111111';
+  partner jsonb := jsonb_build_object('version',1,'promotionId',request_id,'partnerId',request_id,
+    'kind','koc','displayName','Fixture','showPartnerName',true,'templatePageId',NULL);
+  form jsonb := acquisition_fixture.form_document() || '{"token_base":"gos-partner-registry-v1-koc"}'::jsonb;
+  payload jsonb;
+  first_receipt jsonb;
+  replay jsonb;
+  page_id uuid;
+BEGIN
+  payload := jsonb_build_object('brand_id',form->>'brand_id','form',form,'page',
+    jsonb_build_object('slug','synthetic-gos-partner','title','Fixture',
+      'content_json',jsonb_build_object('partner_offer_v1',partner,'heroTitle','試做登記','ctaText','立即登記'),
+      'image_assets_json','{}'::jsonb));
+  first_receipt := public.create_acquisition_assets_v1(request_id,payload);
+  page_id := (first_receipt->'page'->>'id')::uuid;
+  PERFORM capture_fixture.assert(first_receipt->'form'->>'public_form_token' =
+    'gos-partner-registry-v1-koc-'||replace(request_id::text,'-',''),'server-issued form token');
+  PERFORM capture_fixture.assert(first_receipt->'page'->>'status'='draft'
+    AND (first_receipt->'page'->>'published_version_id') IS NULL,'new draft is not public');
+  PERFORM capture_fixture.assert(first_receipt->'page'->>'form_id'=first_receipt->'form'->>'id'
+    AND first_receipt->'page'->'content_json'->'partner_offer_v1'=partner,'page, form and identity persisted together');
+  replay := public.create_acquisition_assets_v1(request_id,payload);
+  PERFORM capture_fixture.assert(replay->>'replayed'='true' AND replay->'page'->>'id'=page_id::text,'safe retry');
+  BEGIN
+    PERFORM public.create_acquisition_assets_v1(request_id,jsonb_set(payload,'{page,title}','"changed"'));
+    RAISE EXCEPTION 'unexpected duplicate';
+  EXCEPTION WHEN invalid_parameter_value THEN
+    PERFORM capture_fixture.assert(SQLERRM LIKE '%request_conflict%', 'conflicting retry');
+  END;
+  PERFORM public.mutate_landing_page_v1('archive',page_id,1,gen_random_uuid(),'{}');
+  PERFORM public.mutate_landing_page_v1('restore',page_id,2,gen_random_uuid(),'{}');
+  PERFORM capture_fixture.assert((SELECT status='draft' AND published_version_id IS NULL
+    FROM public.landing_pages WHERE id=page_id),'restore still requires a separate publish');
+END; $$;
+ROLLBACK;

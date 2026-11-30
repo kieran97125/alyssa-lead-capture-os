@@ -17,6 +17,8 @@ const form = { id: ids.form, publicFormToken: "installed-stable-token", formName
 const config = { brands: [{ id: ids.brand, slug: "synthetic" }], treatments: [{ id: ids.treatment, brandId: ids.brand, status: "active" }], packages: [{ id: ids.package, treatmentId: ids.treatment, status: "active" }], branches: [{ id: ids.branch, brandId: ids.brand, status: "active" }], forms: [form] };
 let readError = false; let databaseError = null; const calls = [];
 const management = load("src/lib/data/formManagement.ts", {
+  "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
+  "@/lib/acquisition/partnerPromotion": load("src/lib/acquisition/partnerPromotion.ts"),
   "@/lib/data/alyssaConfig": { alyssaDefaultForm: {} },
   "@/lib/data/configuration": {
     getConfigurationData: async options => { assert.equal(options.strict, true); if (readError) throw Error("source down"); return config; },
@@ -62,6 +64,13 @@ assert.equal((await management.prepareManagedFormPayload({ ...input, packageSele
 config.treatments.at(-1).status = "active";
 assert.equal((await management.updateForm(ids.form, { ...input, expectedRevision: undefined })).ok, false);
 assert.equal(calls.length, 0, "Missing expected revision never fetches latest and writes");
+const ordinaryToken = form.publicFormToken;
+form.publicFormToken = "gos-partner-registry-v1-koc-" + ids.request.replaceAll("-", "");
+assert.equal((await management.updateForm(ids.form, input)).ok, false);
+assert.equal((await management.duplicateForm(ids.form, { expectedRevision: 7, requestId: ids.request })).ok, false);
+assert.equal((await management.deleteFormSafely(ids.form, { expectedRevision: 7 })).ok, false);
+assert.equal(calls.length, 0, "A generic operation cannot repurpose the bound partner form");
+form.publicFormToken = ordinaryToken;
 const updated = await management.updateForm(ids.form, input);
 assert.equal(updated.ok, true);
 assert.equal(updated.form.status, "archived");

@@ -73,8 +73,9 @@ function from(table) {
     maybeSingle() { single = true; return query; },
     then(resolve, reject) {
       state.calls.push(table);
-      if (!["landing_pages", "landing_page_versions"].includes(table)) throw Error(`Unexpected table ${table}`);
-      let data = (table === "landing_pages" ? state.pages : state.versions).filter(item => filters.every(filter => filter(item)));
+      const tables = { landing_pages: state.pages, landing_page_versions: state.versions, forms: state.forms };
+      if (!tables[table]) throw Error(`Unexpected table ${table}`);
+      let data = tables[table].filter(item => filters.every(filter => filter(item)));
       for (const { key, ascending } of ordering.toReversed()) {
         data = data.toSorted((a, b) => a[key] === b[key] ? 0 : (a[key] < b[key] ? -1 : 1) * (ascending ? 1 : -1));
       }
@@ -87,11 +88,21 @@ function from(table) {
   return query;
 }
 const store = load("src/lib/data/landingPageStore.ts", {
+  "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
+  "@/lib/acquisition/partnerPromotion": load("src/lib/acquisition/partnerPromotion.ts"),
   "@/lib/data/alyssaConfig": seed,
+  "@/lib/data/partnerPromotionStore": {
+    readPartnerRecord: async () => state.record ?? null,
+    partnerBannerIsAvailable: async () => Boolean(state.hasBanner),
+  },
   "@/lib/data/landingPages": pageDefinitions,
   "@/lib/data/formManagement": { prepareManagedFormPayload: () => { throw Error("Read test must never prepare a write"); } },
   "@/lib/supabase/admin": { hasSupabaseAdminEnv: () => state.envReady,
-    createSupabaseAdminClient: () => ({ from, rpc: () => { throw Error("Read test must never write"); } }) },
+    createSupabaseAdminClient: () => ({ from, rpc: (_name, args) => {
+      if (!state.mutations) throw Error("Read test must never write");
+      state.mutations.push(args);
+      return { data: { page: state.pages[0], version: state.versions.at(-1) }, error: null };
+    } }) },
   "@/lib/security/internalAccessServer": { getCurrentInternalAccess: async () => state.access,
     requireModuleAccess: async module => { assert.equal(module, "landing_pages"); return { allowed: state.moduleAllowed }; },
     canAccessInternalBrand: (access, brandId) => access.accessLevel === "master" || access.brandIds.includes(brandId) },
@@ -189,6 +200,43 @@ try {
     assert.deepEqual(unavailable.pages, []);
     if (failure !== "truncated") await assert.rejects(store.getPublishedLandingPageBySlug(metadata.slug), store.LandingPageReadError);
   }
+
+  reset();
+  const promotionId = "a8000000-0000-4000-8000-000000000001";
+  const token = "gos-partner-registry-v1-koc-" + promotionId.replaceAll("-", "");
+  const identity = { version: 1, promotionId, partnerId: promotionId, kind: "koc", displayName: "Fixture", showPartnerName: true, templatePageId: null };
+  state.record = { identity, formId: ids.form, brandId: ids.brand, formToken: token, pageId: ids.page };
+  state.forms = [{ id: ids.form, brand_id: ids.brand, public_form_token: token }, { id: ids.draftForm, brand_id: ids.brand, public_form_token: "ordinary" }];
+  state.mutations = [];
+  const meta = { formId: ids.form, expectedRevision: 4, requestId: promotionId };
+  const content = { heroTitle: "Customer treatment", ctaText: "Book" };
+  const path = "/lp/partner-media/" + promotionId + "/" + "a".repeat(64) + ".webp";
+  const images = { heroImageUrl: path, mobileHeroImageUrl: path };
+  const save = (formId, assets = images) => store.saveLandingPageDraftWithSlug(ids.page, content, assets, { ...meta, formId });
+  assert.equal((await save(ids.draftForm)).ok, false, "a partner page cannot be reassigned an ordinary form");
+  assert.equal((await store.deleteLandingPageSafely(ids.page, 4, promotionId)).ok, false);
+  assert.equal((await store.createAcquisitionAssets({ requestId: promotionId, brandId: ids.brand, existingFormId: ids.form, page: {} })).ok, false);
+  assert.equal((await save(ids.form, { heroImageUrl: path.replace(promotionId, ids.otherPage) })).ok, false);
+  assert.equal(state.mutations.length, 0);
+  assert.equal((await save(ids.form)).ok, true);
+  assert.deepEqual(state.mutations.at(-1).p_payload.content_json.partner_offer_v1, identity);
+  const previousOrigin = process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+  try {
+    delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+    const publish = () => store.publishLandingPageFromEditorWithSlug(ids.page, content, images, meta);
+    assert.equal((await publish()).ok, false, "a partner draft cannot publish without a branded origin");
+    process.env.GOS_PARTNER_PUBLIC_ORIGIN = "https://qualification.gosbeauty.com";
+    assert.equal((await publish()).ok, false, "a missing banner blocks publication before the RPC");
+    state.hasBanner = true;
+    assert.equal((await store.publishLandingPageFromEditorWithSlug(ids.page, content, {}, meta)).ok, false);
+    assert.equal((await publish()).ok, true);
+  } finally {
+    if (previousOrigin === undefined) delete process.env.GOS_PARTNER_PUBLIC_ORIGIN;
+    else process.env.GOS_PARTNER_PUBLIC_ORIGIN = previousOrigin;
+  }
+  state.pages[0].form_id = ids.draftForm;
+  assert.equal((await save(ids.form)).ok, false, "an ordinary page cannot adopt a partner form");
+  assert.equal((await save(ids.draftForm)).ok, true, "ordinary page edits remain available");
 
   reset(); state.envReady = false; state.access = { source: "environment", accessLevel: "master", brandIds: [] };
   process.env.ALYSSA_E2E_FIXTURES = "1";
