@@ -38,8 +38,11 @@ export default async function AcquisitionManagementFixture({ searchParams }: {
   if (process.env.ALYSSA_E2E_FIXTURES !== "1") notFound();
   const query = await searchParams;
   if (query.view === "affiliate-nav") {
-    const permitted = query.purpose === "gos";
-    const access = { source: "supabase_auth" as const, accessLevel: "admin" as const, workspaceRole: "manager", modulePermissions: { launchhub: true }, fullName: "Fixture member" };
+    const owner = query.purpose === "owner";
+    const permitted = owner || query.purpose === "gos";
+    const access = owner || query.purpose === "legacy-admin"
+      ? { source: "shared_password" as const, accessLevel: owner ? "master" as const : "admin" as const, accountScope: "customer" as const, workspaceSlug: "alyssa" }
+      : { source: "supabase_auth" as const, accessLevel: "admin" as const, workspaceRole: "manager", modulePermissions: { launchhub: true }, fullName: "Fixture member" };
     return <main className="alyssa-shell"><AppNavClient access={access} gosAffiliateEnabled={permitted} /><div className="p-6"><AcquisitionHeader tab="forms" gosAffiliateEnabled={permitted} /></div></main>;
   }
   if (query.view === "payments") return <main className="mx-auto grid max-w-5xl gap-5 px-4 py-7 sm:px-6">

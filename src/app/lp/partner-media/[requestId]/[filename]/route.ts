@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { canReadPartnerMedia, readPartnerRecord } from "@/lib/data/partnerPromotionStore";
 import { PARTNER_MEDIA_BUCKET, bannerFileType, isPartnerMediaPath, partnerMediaPath } from "@/lib/acquisition/partnerPromotion";
-import { canAccessInternalBrand, requireModuleAccess } from "@/lib/security/internalAccessServer";
+import { requireModuleAccess } from "@/lib/security/internalAccessServer";
+import { getGosAffiliateBrandId } from "@/lib/security/gosAffiliateAccess";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export async function GET(_request: Request, { params }: { params: Promise<{requestId: string; filename: string}> }) {
@@ -15,7 +16,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{requ
     let readable = await canReadPartnerMedia(record, path, false);
     if (!readable) {
       const access = await requireModuleAccess("landing_pages");
-      readable = access.allowed && access.access.source === "supabase_auth" && canAccessInternalBrand(access.access, record.brandId)
+      readable = access.allowed && (await getGosAffiliateBrandId(access.access)) === record.brandId
         && await canReadPartnerMedia(record, path, true);
     }
     if (!readable) return new Response(null, { status: 404 });
