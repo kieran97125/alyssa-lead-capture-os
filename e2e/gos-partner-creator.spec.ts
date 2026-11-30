@@ -40,6 +40,10 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 900 
       await page.goto("/e2e/acquisition-management?view=affiliate-nav&purpose=" + (permitted ? "gos" : "other"));
       const headerEntry = page.locator("header").getByRole("link", {name:"GOS Affiliate Management", exact:true});
       await expect(headerEntry).toHaveCount(permitted ? 1 : 0);
+      if (permitted) {
+        await expect(headerEntry).toBeVisible();
+        await expect(headerEntry).toHaveAttribute("href","/campaigns/partners");
+      }
       if (viewport.width < 768) await page.getByRole("button",{name:"開啟主選單",exact:true}).click();
       const nav = page.getByRole("navigation", {name:"主要功能"});
       const entry = nav.getByRole("link",{name:"GOS Affiliate Management",exact:true});
