@@ -1,5 +1,4 @@
 import "server-only";
-import sharp from "sharp";
 import { designatedTreatmentSections, getGosTreatmentSource, gosOfficialTreatmentSections, GOS_SHARED_TEMPLATE } from "@/lib/acquisition/gosTreatmentLibrary";
 import { createHash } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
@@ -76,6 +75,8 @@ async function decodePartnerBanner(promotionId: string, file: File) {
   const type = bannerFileType(bytes);
   if (!type || type.mime !== file.type) throw new Error("請上載有效 JPG、PNG 或 WebP 圖片。");
   try {
+    // Load native image decoding only for actual uploads; navigation and capture reads never need it.
+    const { default: sharp } = await import("sharp");
     const decoder = sharp(bytes, { limitInputPixels: 12_000_000, failOn: "warning" });
     const meta = await decoder.metadata();
     if ((meta.pages ?? 1) !== 1 || type.mime !== "image/" + meta.format) throw new Error();
