@@ -75,7 +75,7 @@ const p=loader()("src/lib/integrations/googleSheetsLeadSync.ts");
 const sheetInput={brandId,leadKey:leadId,createdAt:"2026-11-16T00:00:00Z",customerName:"Synthetic",phone:"10000001",email:"native-sheet@example.test",brandName:"GOS Beauty",formName:"Synthetic",treatmentName:"Synthetic",packageName:"Synthetic",price:588,branchName:"Synthetic",appointmentDate:null,appointmentTime:null,pageUrl:null,touch:{}};
 const sheetPayload=p.buildGoogleSheetsLeadPayload(sheetInput);sheetPayload.secret="";
 async function nativeScenario(options={}) {
-  const calls=[],intents=[];
+  const calls=[],intents=[];let oauthReads=0,headerReads=0;
   const headers=[...p.GOOGLE_SHEETS_LEAD_HEADERS,...(options.missingIdentity?[]:["Omni Lead ID"])];
   const destination={id:uuid("a"),brand_id:brandId,display_name:"Synthetic",configuration:{dataset:"lead_funnel",spreadsheetId:"synthetic_spreadsheet_delivery_123456789",sourceProfile:"omni-account-v1",tabName:"lead"}};
   const query={select(){return query},eq(){return query},neq(){return query},limit:async()=>({data:options.noDestination?[]:[destination],error:null})};
@@ -87,19 +87,33 @@ async function nativeScenario(options={}) {
     }
     if(url.includes("?fields="))return{ok:true,json:async()=>({sheets:[{properties:{sheetId:75,title:"GOS Beauty",gridProperties:{rowCount:options.rowCount??5000}}}]})};
     const decoded=decodeURIComponent(url);
-    if(decoded.includes("!1:1"))return{ok:true,json:async()=>({values:[headers]})};
+    if(decoded.includes("!1:1")) {
+      headerReads++;
+      if(options.headerStatus && headerReads <= (options.headerFailures ?? 1))return{ok:false,status:options.headerStatus};
+      return{ok:true,json:async()=>({values:[headers]})};
+    }
     if(decoded.includes("!Z2:Z5000"))return{ok:true,json:async()=>({values:options.existing??[]})};
     if(/!O\d+\?/.test(decoded))return{ok:true,json:async()=>({values:[[options.campaign ?? ""]]})};
     if(decoded.includes("!J"))return{ok:true,json:async()=>({values:[[options.phone??"10000001"]]})};
     throw Error(`Unexpected synthetic Google read ${decoded}`);
   };
-  const module=loader({"@/lib/integrations/googleSheetsOAuth":{getGoogleSheetsOAuthStatus:async()=>({writeEnabled:true}),getGoogleSheetsOAuthAccessToken:async()=>"synthetic-token"},"@/lib/integrations/googleSheetsLeadSync":p,"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>true,createSupabaseAdminClient:()=>({from:()=>query})}}, {fetch:fakeFetch})("src/lib/integrations/googleSheetsLeadNative.ts");
+  const module=loader({"@/lib/integrations/googleSheetsOAuth":{getGoogleSheetsOAuthStatus:async()=>({writeEnabled:true}),getGoogleSheetsOAuthAccessToken:async()=>{oauthReads++;return "synthetic-token";}},"@/lib/integrations/googleSheetsLeadSync":p,"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>true,createSupabaseAdminClient:()=>({from:()=>query})}}, {fetch:fakeFetch})("src/lib/integrations/googleSheetsLeadNative.ts");
   const result=await module.deliverCapturedLeadToNativeSheet({brandId,payload:options.payload??sheetPayload,pinnedTarget:options.pinnedTarget??null,reconcileOnly:options.reconcileOnly??false,beforeAppend:async(target)=>{intents.push(target);return!options.lostLease}});
-  return {result,calls,intents,posts:calls.filter(c=>c.init.method==="POST")};
+  return {result,calls,intents,oauthReads,headerReads,posts:calls.filter(c=>c.init.method==="POST")};
 }
 await test("native delivery persists intent before one routed atomic append",async()=>{
   const run=await nativeScenario();assert.equal(run.result.status,"delivered",JSON.stringify(run));assert.equal(run.posts.length,1);assert.equal(run.intents.length,1);assert.equal(run.result.updatedRange,"'GOS Beauty'!A12:Z12");
   const row=JSON.parse(run.posts[0].init.body).requests[0].appendCells.rows[0].values.map(c=>c.userEnteredValue?.stringValue);assert.equal(row[25],`lead_${leadId}`);assert.equal(row[20],"GOS Beauty");assert.equal(row[13],"native-sheet@example.test","GOS Email column N");
+});
+await test("native delivery recovers transient GET failure and reuses one scoped OAuth token",async()=>{
+  const run=await nativeScenario({headerStatus:503});
+  assert.equal(run.result.status,"delivered");assert.equal(run.headerReads,2);assert.equal(run.oauthReads,1);assert.equal(run.posts.length,1);assert.equal(run.intents.length,1);
+});
+await test("native delivery bounds read retries and never appends on failed reads",async()=>{
+  const unavailable=await nativeScenario({headerStatus:503,headerFailures:2});
+  assert.equal(unavailable.result.status,"retry");assert.equal(unavailable.headerReads,2);assert.equal(unavailable.posts.length,0);assert.equal(unavailable.intents.length,0);
+  const denied=await nativeScenario({headerStatus:403});
+  assert.equal(denied.result.status,"retry");assert.equal(denied.headerReads,1);assert.equal(denied.posts.length,0);assert.equal(denied.intents.length,0);
 });
 const promotion = {version:1, promotionId:uuid("b"), partnerId:uuid("c"), kind:"koc", displayName:"Demo · WhatsApp", showPartnerName:true, templatePageId:null};
 const partnerPayload = p.buildGoogleSheetsLeadPayload({...sheetInput, partnerIdentity:promotion, touch:{utm_source:"google",utm_campaign:"Google Search"}});
