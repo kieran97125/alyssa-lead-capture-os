@@ -108,6 +108,18 @@ assert.equal(base.slides.length, 16, "The seven-day report removes unnecessary c
 assert.equal(base.tableCount, 18, "All 18 output tables remain native and editable");
 assert.equal(tables(base.slides[1])[0].find(row => row[0] === "GOS Beauty")[1], "0.00", "Explicit zero advertising spend remains zero");
 assert.equal(tables(base.slides[1])[0].find(row => row[0] === "Ineffable Beauty")[1], "未有資料", "Missing spend is never a zero");
+const failedLedgerSnapshot = fixture({ restricted: true });
+failedLedgerSnapshot.dataQuality.spendLedgerUnavailable = true;
+const withoutSpend = ({ leads, bookings, shows, noShows, pendingShows }) =>
+  reportMetrics({ leads, bookings, shows, noShows, pendingShows }, null);
+for (const row of [...failedLedgerSnapshot.daily, ...failedLedgerSnapshot.series.groupRows, ...failedLedgerSnapshot.series.dailyRows]) {
+  row.metrics = withoutSpend(row.metrics);
+}
+failedLedgerSnapshot.current.totals = withoutSpend(failedLedgerSnapshot.current.totals);
+const failedLedger = await inspect(await renderReportPptx(failedLedgerSnapshot));
+assert.match(text(failedLedger.slides[1]), /廣告費未能核實 · 成本指標暫未提供/);
+assert.equal(tables(failedLedger.slides[1])[0].find(row => row[0] === "已入帳合計")[1], "未有資料");
+assert.deepEqual(tables(failedLedger.slides[2])[0].find(row => row[0] === "GOS Beauty").slice(2), Array(4).fill("未有資料"));
 assert.equal(tables(base.slides[2])[0].find(row => row[0] === "Ineffable Beauty")[3], "未有資料", "Missing costs remain unavailable");
 assert.equal(tables(base.slides[1])[0].find(row => row[0] === "GOS Beauty")[2], "2/3–9", "Spend period uses the approved compact same-month form");
 assert.equal(tables(base.slides[2])[0].find(row => row[0] === "GOS Beauty")[1], "2/3–9", "Cost period fits the approved narrow column");

@@ -136,6 +136,10 @@ export function reportLeadDataNotice(snapshot: ReportSnapshot) {
   return "";
 }
 
+export function reportSpendDataNotice(snapshot: ReportSnapshot) {
+  return snapshot.dataQuality.spendLedgerUnavailable ? "廣告費未能核實 · 成本指標暫未提供" : "";
+}
+
 export function primaryMetricRows(metrics: ReportMetrics) {
   return [
     ["廣告費", money(metrics.spend), metrics.spend],

@@ -24,6 +24,7 @@ import {
   money,
   percentage,
   reportLeadDataNotice,
+  reportSpendDataNotice,
   reportTheme,
   shortDate,
   type ReportTheme,
@@ -285,13 +286,14 @@ function chunks<T>(rows: T[], size: number) {
 function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
   const theme = reportTheme(snapshot);
   const leadNotice = reportLeadDataNotice(snapshot);
+  const spendNotice = reportSpendDataNotice(snapshot);
   if (snapshot.dataQuality.leadDataStatus === "unavailable") {
     return (
       <Document title={snapshot.title} author="Marketing OS">
         <ReportPage snapshot={snapshot} theme={theme} kicker="DATA AVAILABILITY" title={snapshot.title} subtitle={snapshot.current.label}>
           <Text style={[styles.sectionTitle, { color: theme.warning }]}>{leadNotice}</Text>
           <View style={styles.cardRow}>
-            <MetricCard label="已入帳廣告費" value={money(snapshot.current.totals.spend)} note="Daily Spend Ledger" theme={theme} />
+            <MetricCard label="已入帳廣告費" value={money(snapshot.current.totals.spend)} note={spendNotice || "Daily Spend Ledger"} theme={theme} />
           </View>
           <View style={{ gap: 12, marginTop: 18 }}>
             {snapshot.spendMix.filter(row => row.amount > 0).map(row => <Text key={row.key}>{row.label} · {money(row.amount)}</Text>)}
@@ -303,7 +305,7 @@ function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
   }
   const previous = snapshot.comparison?.totals ?? null;
   const metricCards = [
-    ["廣告費", money(snapshot.current.totals.spend), "Daily Spend Ledger"],
+    ["廣告費", money(snapshot.current.totals.spend), spendNotice || "Daily Spend Ledger"],
     ["Lead", count(snapshot.current.totals.leads), "查詢日期歸屬"],
     ["Book", count(snapshot.current.totals.bookings), percentage(snapshot.current.totals.bookRate) + " Book Rate"],
     ["Show", count(snapshot.current.totals.shows), percentage(snapshot.current.totals.showUpRate) + " Show-up"],
@@ -417,7 +419,7 @@ function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
         {snapshot.spendMix.length === 0 ? (
           <View style={{ marginTop: 28, padding: 24, borderRadius: 10, backgroundColor: theme.accentSoft }}>
             <Text style={{ fontSize: 15, fontWeight: 700, color: theme.dark }}>未有廣告費資料</Text>
-            <Text style={{ marginTop: 9, fontSize: 9, lineHeight: 1.6, color: theme.muted }}>揀選日期內未有 Daily Spend Ledger 記錄，因此本頁不顯示渠道金額或比例。</Text>
+            <Text style={{ marginTop: 9, fontSize: 9, lineHeight: 1.6, color: theme.muted }}>{spendNotice || "揀選日期內未有 Daily Spend Ledger 記錄，因此本頁不顯示渠道金額或比例。"}</Text>
           </View>
         ) : (
           <View style={{ gap: 13, marginTop: 4 }}>
@@ -497,8 +499,8 @@ function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
             <Text style={{ fontSize: 22, fontWeight: 700, color: snapshot.dataQuality.status === "complete" ? theme.good : snapshot.dataQuality.status === "missing" ? theme.warning : theme.accent }}>{snapshot.dataQuality.status === "complete" ? "完整" : snapshot.dataQuality.status === "missing" ? "未有數據" : "部分完整"}</Text>
             <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 10 }}>Lead Sheet：{snapshot.dataQuality.sourceStatus}</Text>
             <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 5 }}>最後同步：{dateTimeHkt(snapshot.dataQuality.sourceLastSuccessAt)}</Text>
-            <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 5 }}>Spend 完整品牌日：{snapshot.dataQuality.spendCompleteBrandDays}/{snapshot.dataQuality.spendExpectedBrandDays}</Text>
-            <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 5 }}>彙總行：{count(snapshot.dataQuality.factRows)} · Spend 行：{count(snapshot.dataQuality.spendRows)}</Text>
+            <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 5 }}>Spend 完整品牌日：{spendNotice ? "未能核實" : `${snapshot.dataQuality.spendCompleteBrandDays}/${snapshot.dataQuality.spendExpectedBrandDays}`}</Text>
+            <Text style={{ fontSize: 8.5, color: theme.muted, marginTop: 5 }}>彙總行：{count(snapshot.dataQuality.factRows)} · Spend 行：{spendNotice ? "未能核實" : count(snapshot.dataQuality.spendRows)}</Text>
           </View>
           <View style={{ width: "53%" }}>
             <Text style={[styles.sectionTitle, { color: theme.dark }]}>指標定義</Text>

@@ -84,6 +84,7 @@ export type ReportDataQuality = {
   leadVerifiedThrough?: string;
   deferredBookings?: number;
   supplementalUnavailable?: boolean;
+  spendLedgerUnavailable?: boolean;
   spendCompleteBrandDays: number;
   spendExpectedBrandDays: number;
   factRows: number;
