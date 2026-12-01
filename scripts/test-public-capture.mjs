@@ -76,6 +76,7 @@ const sheetInput={brandId,leadKey:leadId,createdAt:"2026-11-16T00:00:00Z",custom
 const sheetPayload=p.buildGoogleSheetsLeadPayload(sheetInput);sheetPayload.secret="";
 async function nativeScenario(options={}) {
   const calls=[],intents=[];
+  let metadataAttempts=0;
   const headers=[...p.GOOGLE_SHEETS_LEAD_HEADERS,...(options.missingIdentity?[]:["Omni Lead ID"])];
   const destination={id:uuid("a"),brand_id:brandId,display_name:"Synthetic",configuration:{dataset:"lead_funnel",spreadsheetId:"synthetic_spreadsheet_delivery_123456789",sourceProfile:"omni-account-v1",tabName:"lead"}};
   const query={select(){return query},eq(){return query},neq(){return query},limit:async()=>({data:options.noDestination?[]:[destination],error:null})};
@@ -85,7 +86,11 @@ async function nativeScenario(options={}) {
       if(options.appendThrows)throw Error("Synthetic lost response");
       return {ok:(options.appendStatus??200)<300,status:options.appendStatus??200,json:async()=>({updatedSpreadsheet:{sheets:[{properties:{sheetId:75},data:[{startRow:1,rowData:options.missingReceipt?[]:[...Array(10).fill({}),{values:[{userEnteredValue:{stringValue:`lead_${leadId}`}}]}]}]}]}})};
     }
-    if(url.includes("?fields="))return{ok:true,json:async()=>({sheets:[{properties:{sheetId:75,title:"GOS Beauty",gridProperties:{rowCount:options.rowCount??5000}}}]})};
+    if(url.includes("?fields=")) {
+      metadataAttempts++;
+      if(options.metadataFailure && (metadataAttempts === 1 || options.metadataFailurePersistent)) return {ok:false,status:options.metadataFailure};
+      return{ok:true,status:200,json:async()=>({sheets:[{properties:{sheetId:75,title:"GOS Beauty",gridProperties:{rowCount:options.rowCount??5000}}}]})};
+    }
     const decoded=decodeURIComponent(url);
     if(decoded.includes("!1:1"))return{ok:true,json:async()=>({values:[headers]})};
     if(decoded.includes("!Z2:Z5000"))return{ok:true,json:async()=>({values:options.existing??[]})};
@@ -95,8 +100,17 @@ async function nativeScenario(options={}) {
   };
   const module=loader({"@/lib/integrations/googleSheetsOAuth":{getGoogleSheetsOAuthStatus:async()=>({writeEnabled:true}),getGoogleSheetsOAuthAccessToken:async()=>"synthetic-token"},"@/lib/integrations/googleSheetsLeadSync":p,"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>true,createSupabaseAdminClient:()=>({from:()=>query})}}, {fetch:fakeFetch})("src/lib/integrations/googleSheetsLeadNative.ts");
   const result=await module.deliverCapturedLeadToNativeSheet({brandId,payload:options.payload??sheetPayload,pinnedTarget:options.pinnedTarget??null,reconcileOnly:options.reconcileOnly??false,beforeAppend:async(target)=>{intents.push(target);return!options.lostLease}});
-  return {result,calls,intents,posts:calls.filter(c=>c.init.method==="POST")};
+  return {result,calls,intents,metadataAttempts,posts:calls.filter(c=>c.init.method==="POST")};
 }
+await test("transient Sheet read retries once before a single append; permanent failure never appends",async()=>{
+  const recovered=await nativeScenario({metadataFailure:503});
+  assert.equal(recovered.result.status,"delivered");
+  assert.equal(recovered.metadataAttempts,2); assert.equal(recovered.posts.length,1);
+  const denied=await nativeScenario({metadataFailure:403,metadataFailurePersistent:true});
+  assert.equal(denied.result.status,"retry"); assert.equal(denied.metadataAttempts,1); assert.equal(denied.posts.length,0);
+  const exhausted=await nativeScenario({metadataFailure:503,metadataFailurePersistent:true});
+  assert.equal(exhausted.result.status,"retry"); assert.equal(exhausted.metadataAttempts,2); assert.equal(exhausted.posts.length,0);
+});
 await test("native delivery persists intent before one routed atomic append",async()=>{
   const run=await nativeScenario();assert.equal(run.result.status,"delivered",JSON.stringify(run));assert.equal(run.posts.length,1);assert.equal(run.intents.length,1);assert.equal(run.result.updatedRange,"'GOS Beauty'!A12:Z12");
   const row=JSON.parse(run.posts[0].init.body).requests[0].appendCells.rows[0].values.map(c=>c.userEnteredValue?.stringValue);assert.equal(row[25],`lead_${leadId}`);assert.equal(row[20],"GOS Beauty");assert.equal(row[13],"native-sheet@example.test","GOS Email column N");
