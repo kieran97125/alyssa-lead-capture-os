@@ -569,14 +569,34 @@ export async function deliverCapturedLeadToNativeSheet(input: {
   const maxLookupRows = 50_000;
   let target = input.pinnedTarget;
   let appendIssued = false;
-  async function googleJson(url: string) {
-    const accessToken = await getGoogleSheetsOAuthAccessToken({ requireWrite: true });
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-      cache: "no-store", signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) throw new Error(`sheet_read_${response.status}`);
-    return await response.json() as Record<string, unknown>;
+  // At most one extra GET per delivery, with a short retry deadline.
+  // Never retry an append here: the durable outbox owns uncertain-write recovery.
+  let readRetryAvailable = true;
+  async function googleJson(url: string, stage: string): Promise<Record<string, unknown>> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      let status: number | null = null;
+      let phase: "oauth" | "request" | "body" = "oauth";
+      try {
+        const accessToken = await getGoogleSheetsOAuthAccessToken({ requireWrite: true });
+        phase = "request";
+        const response = await fetch(url, {
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+          cache: "no-store", signal: AbortSignal.timeout(attempt === 1 ? timeoutMs : 5000),
+        });
+        status = response.status;
+        if (!response.ok) throw new Error("sheet_read_failed");
+        phase = "body";
+        return await response.json() as Record<string, unknown>;
+      } catch (error) {
+        const transient = phase !== "oauth" && (status === null || [429, 500, 502, 503, 504].includes(status));
+        const retry = transient && attempt === 1 && readRetryAvailable;
+        console.warn("public_lead_sheet_read_diagnostic", { stage, phase, http_status: status, attempt, retry });
+        if (!retry) throw error;
+        readRetryAvailable = false;
+        await new Promise(resolve => setTimeout(resolve, 150));
+      }
+    }
+    throw new Error("sheet_read_failed");
   }
   try {
     if (!hasSupabaseAdminEnv()) return { status: "retry", code: "database_unavailable", safeToRetry: true };
@@ -601,8 +621,8 @@ export async function deliverCapturedLeadToNativeSheet(input: {
     const base = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(target.spreadsheetId)}`;
     const headerRange = `${quoteSheetName(target.tabName)}!${target.headerRow}:${target.headerRow}`;
     const [metadata, headerBody] = await Promise.all([
-      googleJson(`${base}?fields=${encodeURIComponent("sheets(properties(sheetId,title,gridProperties(rowCount)))")}`),
-      googleJson(`${base}/values/${encodeURIComponent(headerRange)}?valueRenderOption=FORMATTED_VALUE`),
+      googleJson(`${base}?fields=${encodeURIComponent("sheets(properties(sheetId,title,gridProperties(rowCount)))")}`, "metadata"),
+      googleJson(`${base}/values/${encodeURIComponent(headerRange)}?valueRenderOption=FORMATTED_VALUE`, "headers"),
     ]);
     const sheets = Array.isArray(metadata.sheets) ? metadata.sheets as Array<{properties?: {sheetId?: number;title?: string;gridProperties?: {rowCount?: number}}}> : [];
     const sheet = sheets.find((entry) => entry.properties?.title === target!.tabName);
@@ -620,14 +640,14 @@ export async function deliverCapturedLeadToNativeSheet(input: {
     const idColumn = columnFromIndex(identityColumns[0]);
     const firstRow = target.headerRow + 1;
     const identityRange = `${quoteSheetName(target.tabName)}!${idColumn}${firstRow}:${idColumn}${rowCount}`;
-    const identityBody = rowCount >= firstRow ? await googleJson(`${base}/values/${encodeURIComponent(identityRange)}?valueRenderOption=UNFORMATTED_VALUE`) : {};
+    const identityBody = rowCount >= firstRow ? await googleJson(`${base}/values/${encodeURIComponent(identityRange)}?valueRenderOption=UNFORMATTED_VALUE`, "identity_lookup") : {};
     const identityValues = Array.isArray(identityBody.values) ? identityBody.values as unknown[][] : [];
     const matches = deliveryIdentityMatches(identityValues, payload.leadKey);
     if (matches.length > 1) return { status: "blocked", code: "destination_duplicate_identity", target };
     if (matches.length === 1) {
       const row = firstRow + matches[0];
       const phoneColumn = columnFromIndex(phoneColumns[0]);
-      const phoneBody = await googleJson(`${base}/values/${encodeURIComponent(`${quoteSheetName(target.tabName)}!${phoneColumn}${row}:${phoneColumn}${row}`)}?valueRenderOption=UNFORMATTED_VALUE`);
+      const phoneBody = await googleJson(`${base}/values/${encodeURIComponent(`${quoteSheetName(target.tabName)}!${phoneColumn}${row}:${phoneColumn}${row}`)}?valueRenderOption=UNFORMATTED_VALUE`, "identity_phone");
       const foundPhone = String((phoneBody.values as unknown[][] | undefined)?.[0]?.[0] ?? "");
       if (normalizePhone(foundPhone).replace(/^\+/, "") !== normalizePhone(payload.phone).replace(/^\+/, "")) return { status: "blocked", code: "destination_identity_phone_mismatch", target };
       if (payload.source?.startsWith("Partner / ")) {
@@ -635,7 +655,7 @@ export async function deliverCapturedLeadToNativeSheet(input: {
         if (campaignIndex < 0) return { status: "blocked", code: "destination_partner_campaign_missing", target };
         const column = columnFromIndex(campaignIndex);
         const cell = `${quoteSheetName(target.tabName)}!${column}${row}`;
-        const body = await googleJson(`${base}/values/${encodeURIComponent(cell)}?valueRenderOption=UNFORMATTED_VALUE`);
+        const body = await googleJson(`${base}/values/${encodeURIComponent(cell)}?valueRenderOption=UNFORMATTED_VALUE`, "partner_campaign");
         if ((body.values as unknown[][] | undefined)?.[0]?.[0] !== payload.campaignAd) {
           return { status: "blocked", code: "destination_partner_campaign_mismatch", target };
         }
