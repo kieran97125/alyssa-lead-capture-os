@@ -130,6 +130,8 @@ const previous = { node: process.env.NODE_ENV, fixtures: process.env.ALYSSA_E2E_
 let envReady = true;
 const cache = new Map();
 const errors = new Map();
+const readCounts = new Map();
+const transientFailures = new Map();
 const records = {
   forms: [{ id: "form", public_form_token: "stable-token", brand_id: "brand", status: "active", default_treatment_id: "treatment", default_package_id: "package", default_branch_id: "branch", package_selection_mode: "fixed" }],
   brands: [{ id: "brand", name: "Synthetic", slug: "synthetic", meta_pixel_pageview_on_embed: true }],
@@ -140,7 +142,7 @@ const records = {
 };
 function query(table) {
   const filters = []; let single = false;
-  const q = { select() { return q; }, eq(k, v) { filters.push(row => row[k] === v); return q; }, in(k, vs) { filters.push(row => vs.includes(row[k])); return q; }, order() { return q; }, single() { single = true; return q; }, then(resolve, reject) { const rows = (records[table] || []).filter(row => filters.every(filter => filter(row))); return Promise.resolve({ data: single ? rows[0] ?? null : rows, error: errors.get(table) || null }).then(resolve, reject); } }; return q;
+  const q = { select() { return q; }, eq(k, v) { filters.push(row => row[k] === v); return q; }, in(k, vs) { filters.push(row => vs.includes(row[k])); return q; }, order() { return q; }, abortSignal(signal) { assert.ok(signal instanceof AbortSignal); return q; }, single() { single = true; return q; }, then(resolve, reject) { readCounts.set(table, (readCounts.get(table) ?? 0) + 1); const rows = (records[table] || []).filter(row => filters.every(filter => filter(row))); const left = transientFailures.get(table) ?? 0; if (left > 0) { transientFailures.set(table, left - 1); return Promise.resolve({ data: null, error: { code: "PGRST003" }, status: 504 }).then(resolve, reject); } return Promise.resolve({ data: single ? rows[0] ?? null : rows, error: errors.get(table) || null }).then(resolve, reject); } }; return q;
 }
 const publicConfig = load("src/lib/data/publicFormConfig.ts", {
   "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
@@ -164,6 +166,18 @@ try {
     errors.delete(table);
     assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, `${table} outage result was not cached; retry recovers`);
   }
+  cache.clear(); readCounts.clear(); transientFailures.set("form_packages", 1);
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, "One transient configuration read recovers");
+  assert.equal(readCounts.get("form_packages"), 2);
+  assert.equal(readCounts.get("forms"), 1, "Only the failed query is retried");
+  cache.clear(); readCounts.clear(); transientFailures.set("form_packages", 2);
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503);
+  assert.equal(readCounts.get("form_packages"), 2, "Persistent outage has a bounded retry");
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, "Outage is never cached");
+  cache.clear(); readCounts.clear(); errors.set("brands", { code: "42501" });
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503);
+  assert.equal(readCounts.get("brands"), 1, "Permission denial is not retried");
+  errors.delete("brands");
   cache.clear(); records.forms[0].status = "archived";
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 410);
   records.forms[0].status = "active"; cache.clear();
