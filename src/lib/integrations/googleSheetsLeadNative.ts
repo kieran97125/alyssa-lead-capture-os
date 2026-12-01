@@ -569,14 +569,49 @@ export async function deliverCapturedLeadToNativeSheet(input: {
   const maxLookupRows = 50_000;
   let target = input.pinnedTarget;
   let appendIssued = false;
-  async function googleJson(url: string) {
-    const accessToken = await getGoogleSheetsOAuthAccessToken({ requireWrite: true });
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
-      cache: "no-store", signal: AbortSignal.timeout(timeoutMs),
+  // One write-scoped token per bounded delivery, never a global token cache.
+  // Retry only GET reads, before the append intent. Reserve time for the write.
+  const readDeadline = Date.now() + 35_000;
+  let tokenPromise: Promise<string> | undefined;
+  function readBudget() {
+    const remaining = readDeadline - Date.now();
+    if (remaining <= 0) throw new Error("sheet_read_budget_exhausted");
+    return Math.min(timeoutMs, remaining);
+  }
+  function getDeliveryToken() {
+    tokenPromise ??= getGoogleSheetsOAuthAccessToken({
+      requireWrite: true, signal: AbortSignal.timeout(readBudget()),
+    }).catch(() => {
+      console.warn("public_lead_delivery_read_failed", { stage: "oauth_token" });
+      throw new Error("sheet_oauth_token_unavailable");
     });
-    if (!response.ok) throw new Error(`sheet_read_${response.status}`);
-    return await response.json() as Record<string, unknown>;
+    return tokenPromise;
+  }
+  async function googleJson(stage: string, url: string) {
+    const accessToken = await getDeliveryToken();
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const signal = AbortSignal.timeout(readBudget());
+      let status: number | undefined;
+      try {
+        const response = await fetch(url, {
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json" },
+          cache: "no-store", signal,
+        });
+        status = response.status;
+        if (response.ok) return await response.json() as Record<string, unknown>;
+      } catch {
+        // No raw provider bodies, URLs, credentials or customer data in logs.
+        console.warn("public_lead_delivery_read_failed", { stage, attempt, kind: "network_or_decode" });
+        if (attempt === 2 || readDeadline - Date.now() <= 300) throw new Error("sheet_read_network_or_decode");
+        await new Promise(resolve => setTimeout(resolve, 200));
+        continue;
+      }
+      console.warn("public_lead_delivery_read_failed", { stage, attempt, status: status ?? null });
+      const transient = status === 408 || status === 429 || (typeof status === "number" && status >= 500 && status <= 599);
+      if (!transient || attempt === 2 || readDeadline - Date.now() <= 300) throw new Error("sheet_read_http_failure");
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    throw new Error("sheet_read_budget_exhausted");
   }
   try {
     if (!hasSupabaseAdminEnv()) return { status: "retry", code: "database_unavailable", safeToRetry: true };
@@ -601,8 +636,8 @@ export async function deliverCapturedLeadToNativeSheet(input: {
     const base = `${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(target.spreadsheetId)}`;
     const headerRange = `${quoteSheetName(target.tabName)}!${target.headerRow}:${target.headerRow}`;
     const [metadata, headerBody] = await Promise.all([
-      googleJson(`${base}?fields=${encodeURIComponent("sheets(properties(sheetId,title,gridProperties(rowCount)))")}`),
-      googleJson(`${base}/values/${encodeURIComponent(headerRange)}?valueRenderOption=FORMATTED_VALUE`),
+      googleJson("sheet_metadata", `${base}?fields=${encodeURIComponent("sheets(properties(sheetId,title,gridProperties(rowCount)))")}`),
+      googleJson("sheet_header", `${base}/values/${encodeURIComponent(headerRange)}?valueRenderOption=FORMATTED_VALUE`),
     ]);
     const sheets = Array.isArray(metadata.sheets) ? metadata.sheets as Array<{properties?: {sheetId?: number;title?: string;gridProperties?: {rowCount?: number}}}> : [];
     const sheet = sheets.find((entry) => entry.properties?.title === target!.tabName);
@@ -620,14 +655,14 @@ export async function deliverCapturedLeadToNativeSheet(input: {
     const idColumn = columnFromIndex(identityColumns[0]);
     const firstRow = target.headerRow + 1;
     const identityRange = `${quoteSheetName(target.tabName)}!${idColumn}${firstRow}:${idColumn}${rowCount}`;
-    const identityBody = rowCount >= firstRow ? await googleJson(`${base}/values/${encodeURIComponent(identityRange)}?valueRenderOption=UNFORMATTED_VALUE`) : {};
+    const identityBody = rowCount >= firstRow ? await googleJson("sheet_identity", `${base}/values/${encodeURIComponent(identityRange)}?valueRenderOption=UNFORMATTED_VALUE`) : {};
     const identityValues = Array.isArray(identityBody.values) ? identityBody.values as unknown[][] : [];
     const matches = deliveryIdentityMatches(identityValues, payload.leadKey);
     if (matches.length > 1) return { status: "blocked", code: "destination_duplicate_identity", target };
     if (matches.length === 1) {
       const row = firstRow + matches[0];
       const phoneColumn = columnFromIndex(phoneColumns[0]);
-      const phoneBody = await googleJson(`${base}/values/${encodeURIComponent(`${quoteSheetName(target.tabName)}!${phoneColumn}${row}:${phoneColumn}${row}`)}?valueRenderOption=UNFORMATTED_VALUE`);
+      const phoneBody = await googleJson("sheet_phone", `${base}/values/${encodeURIComponent(`${quoteSheetName(target.tabName)}!${phoneColumn}${row}:${phoneColumn}${row}`)}?valueRenderOption=UNFORMATTED_VALUE`);
       const foundPhone = String((phoneBody.values as unknown[][] | undefined)?.[0]?.[0] ?? "");
       if (normalizePhone(foundPhone).replace(/^\+/, "") !== normalizePhone(payload.phone).replace(/^\+/, "")) return { status: "blocked", code: "destination_identity_phone_mismatch", target };
       if (payload.source?.startsWith("Partner / ")) {
@@ -635,7 +670,7 @@ export async function deliverCapturedLeadToNativeSheet(input: {
         if (campaignIndex < 0) return { status: "blocked", code: "destination_partner_campaign_missing", target };
         const column = columnFromIndex(campaignIndex);
         const cell = `${quoteSheetName(target.tabName)}!${column}${row}`;
-        const body = await googleJson(`${base}/values/${encodeURIComponent(cell)}?valueRenderOption=UNFORMATTED_VALUE`);
+        const body = await googleJson("sheet_partner_campaign", `${base}/values/${encodeURIComponent(cell)}?valueRenderOption=UNFORMATTED_VALUE`);
         if ((body.values as unknown[][] | undefined)?.[0]?.[0] !== payload.campaignAd) {
           return { status: "blocked", code: "destination_partner_campaign_mismatch", target };
         }
@@ -653,8 +688,8 @@ export async function deliverCapturedLeadToNativeSheet(input: {
     }
     // Persist target + append intent with the current lease before issuing a write.
     // A failure here is ambiguous from the journal's perspective; recovery reads only.
+    const accessToken = await getDeliveryToken();
     if (!await input.beforeAppend(target)) return { status: "blocked", code: "delivery_lease_lost", target };
-    const accessToken = await getGoogleSheetsOAuthAccessToken({ requireWrite: true });
     const range = `${quoteSheetName(target.tabName)}!A${target.headerRow}:${columnFromIndex(values.length - 1)}`;
     const query = new URLSearchParams({ valueInputOption: "RAW", insertDataOption: "INSERT_ROWS", includeValuesInResponse: "false" });
     appendIssued = true;
