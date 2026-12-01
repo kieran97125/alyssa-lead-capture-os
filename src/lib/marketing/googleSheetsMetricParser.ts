@@ -1,5 +1,5 @@
 import { sheetPartnerKind } from "@/lib/acquisition/partnerPromotion";
-import { applyLeadPendingAppointmentAuthority, type LeadPendingAppointmentAuthority } from "@/lib/marketing/leadPendingAppointmentAuthority";
+import { applyLeadPendingAppointmentAuthority, bookingRegistrationPending, registeredAppointmentStatusRows, type LeadPendingAppointmentAuthority } from "@/lib/marketing/leadPendingAppointmentAuthority";
 import { applyLeadArrivalOutcomeAuthority, arrivalOutcomeAuthorityError, type LeadArrivalOutcomeAuthority } from "@/lib/marketing/leadArrivalOutcomeAuthority";
 import type { LeadFunnelEventLedgerTable } from "@/lib/marketing/leadFunnelEventLedger";
 import { resolveLeadAccount } from "@/lib/marketing/leadAccountScope";
@@ -61,6 +61,8 @@ export type LeadSheetPerformanceDiagnostics = {
   invalidShowDateRows: number;
   invalidAppointmentDateRows: number;
   uncategorizedTreatmentRows: number;
+  /** Rows whose Lead is eligible but whose appointment requires native registration. */
+  bookingRegistrationPendingRows?: number;
 };
 
 export type ParsedLeadSheetPerformance = ParsedLeadSheetGroups & {
@@ -126,6 +128,7 @@ export type ParsedLeadSheetGroups = {
   appointmentStatusProjection?: "current-appointment-v1";
   groups: LeadSheetLeadGroup[];
   diagnostics: LeadSheetPerformanceDiagnostics;
+  bookingRegistrationPendingMasterRows?: number[];
 };
 
 export const leadSheetFieldKeys = [
@@ -543,6 +546,7 @@ export function buildLeadSheetGroups(input: {
     }>
   >();
   const pendingDimensions = new Map<number, Pick<LeadPendingAppointment, "brandId" | "brandLabel" | "treatmentLabel">>();
+  const isolatedBookings = new Set<number>();
   const aliases = input.treatmentAliases ?? [];
   const valueAt = (row: unknown[], field: LeadSheetFieldKey): unknown => {
     const index = columns[field];
@@ -670,6 +674,13 @@ export function buildLeadSheetGroups(input: {
     ) {
       diagnostics.invalidAppointmentDateRows += 1;
     }
+    // The validated bridge recognizes these as real Lead rows without native
+    // appointment ownership. Keep their first touch, but do not let an unsafe
+    // appointment claim affect Book or override a valid current appointment.
+    const isolateBooking = input.pendingAppointmentAuthority !== undefined &&
+      Boolean(status !== "lead" || appointmentDate || confirmationDate) &&
+      bookingRegistrationPending(input.pendingAppointmentAuthority, rowNumber);
+    if (isolateBooking) isolatedBookings.add(rowNumber);
 
     const phone = phoneIdentity(valueAt(rawRow, "phone"));
     const leadKey = compactString(valueAt(rawRow, "leadKey"));
@@ -710,10 +721,10 @@ export function buildLeadSheetGroups(input: {
         lastUpdatedDate,
         createdAt,
         createdDate,
-        status,
-        appointmentDate,
-        appointmentTime: compactString(valueAt(rawRow, "appointmentTime")),
-        confirmationDate,
+        status: isolateBooking ? "lead" : status,
+        appointmentDate: isolateBooking ? null : appointmentDate,
+        appointmentTime: isolateBooking ? "" : compactString(valueAt(rawRow, "appointmentTime")),
+        confirmationDate: isolateBooking ? null : confirmationDate,
         branchLabel,
         csRemark: compactString(valueAt(rawRow, "csRemark")).slice(0, 500),
       } satisfies LeadSheetGroupRow,
@@ -728,9 +739,10 @@ export function buildLeadSheetGroups(input: {
     const first = items[0];
     const rows = items.map((item) => item.row);
     const usesStageDateContract = Boolean(first.row.lastUpdatedDate);
-    const currentRow = [...rows].sort((left, right) =>
+    const statusRows = registeredAppointmentStatusRows(rows, isolatedBookings);
+    const currentRow = [...statusRows].sort((left, right) =>
       stageEventSortValue(left).localeCompare(stageEventSortValue(right))
-    )[rows.length - 1];
+    )[statusRows.length - 1];
     const currentStatus = currentRow.status;
     const currentEventDate = currentRow.lastUpdatedDate ?? null;
     const bookedRows = rows.filter((row) => row.status !== "lead");
@@ -806,7 +818,9 @@ export function buildLeadSheetGroups(input: {
   });
 
   const authoritative = input.arrivalOutcomeAuthority === undefined ? groups : applyLeadArrivalOutcomeAuthority(groups, input.arrivalOutcomeAuthority);
-  return { groups: input.pendingAppointmentAuthority ? applyLeadPendingAppointmentAuthority(authoritative, input.pendingAppointmentAuthority, pendingDimensions) : authoritative, diagnostics,
+  if (isolatedBookings.size) diagnostics.bookingRegistrationPendingRows = isolatedBookings.size;
+  return { groups: input.pendingAppointmentAuthority ? applyLeadPendingAppointmentAuthority(authoritative, input.pendingAppointmentAuthority, pendingDimensions, isolatedBookings) : authoritative, diagnostics,
+    ...(isolatedBookings.size ? { bookingRegistrationPendingMasterRows: [...isolatedBookings] } : {}),
     ...(input.pendingAppointmentAuthority ? { appointmentStatusProjection: "current-appointment-v1" as const } : {}) };
 }
 
@@ -879,6 +893,18 @@ export function aggregateLeadSheetPerformance(input: {
     appsScriptContract: false,
     dedupeByIdentity: true,
   });
+  return aggregateLeadSheetMetricGroups(parsed, { ...input, retainArrivalDates });
+}
+
+// Derive the same stage facts for reports reading an already authenticated and
+// published dashboard snapshot, without re-reading the spreadsheet.
+export function aggregateLeadSheetMetricGroups(parsed: ParsedLeadSheetGroups, input: {
+  dailyThroughDate: string;
+  activityThroughDate: string;
+  pendingThroughDate: string;
+  retainArrivalDates: boolean;
+}): ParsedLeadSheetPerformance {
+  const { retainArrivalDates } = input;
   const dailyMetrics = new Map<string, ParsedLeadFunnelMetric>();
   const metricFacts = new Map<string, ParsedLeadSheetMetricFact>();
   const getDailyMetric = (brandId: string, date: string) => {

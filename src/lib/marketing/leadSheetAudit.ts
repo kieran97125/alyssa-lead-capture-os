@@ -56,7 +56,7 @@ type StoredSnapshotEntry = {
 
 export type LeadAuditCaptureResult = {
   runId: string;
-  status: "baseline" | "completed" | "quarantined";
+  status: "baseline" | "completed" | "quarantined" | "failed";
   openAlerts: number;
   warningCount: number;
   criticalCount: number;
@@ -66,6 +66,18 @@ export type LeadAuditCaptureResult = {
   quarantined: boolean;
   quarantineReason: string | null;
 };
+
+const transientAuditDatabaseCodes = new Set([
+  "57014", // statement timeout or canceled statement
+  "40001", // concurrent snapshot changed the audit baseline
+  "40P01", // deadlock, transaction rolled back
+  "55P03", // lock acquisition timed out
+]);
+
+export function isTransientLeadSheetAuditFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object" || !("code" in error)) return false;
+  return typeof error.code === "string" && transientAuditDatabaseCodes.has(error.code);
+}
 
 function compact(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
@@ -507,6 +519,43 @@ function hkDate(value = new Date()) {
     month: "2-digit",
     day: "2-digit",
   }).format(value);
+}
+
+/** A validated metric refresh can publish independently of the optional row archive. */
+export async function deferLeadSheetAuditForDashboard(input: {
+  dataSourceId: string;
+  actorIdentifier?: string;
+  startedAt: string;
+}): Promise<LeadAuditCaptureResult> {
+  const completedAt = new Date().toISOString();
+  const supabase = createSupabaseAdminClient();
+  // A failed archive must never become an accepted row-archive baseline. The
+  // marker allows only this carrier to hold an encrypted aggregate snapshot.
+  const { data, error } = await supabase.from("lead_sheet_audit_runs").insert({
+    data_source_id: input.dataSourceId,
+    status: "failed",
+    policy_version: LEAD_SOURCE_SNAPSHOT_POLICY_VERSION,
+    snapshot_date: hkDate(new Date(completedAt)),
+    row_count: 0,
+    actor_identifier: input.actorIdentifier || "google_sheets_sync",
+    summary_json: { dashboardPublicationOnly: true },
+    error_summary: "詳細行記錄留待下次同步保存。",
+    started_at: input.startedAt,
+    completed_at: completedAt,
+  }).select("id").single();
+  if (error || !data?.id) throw error || new Error("未能保存已核對嘅 Lead 數據。");
+  return {
+    runId: String(data.id),
+    status: "failed",
+    openAlerts: 0,
+    warningCount: 1,
+    criticalCount: 0,
+    addedCount: 0,
+    modifiedCount: 0,
+    deletedCount: 0,
+    quarantined: false,
+    quarantineReason: null,
+  };
 }
 
 export async function recordLeadSheetAuditFailure(input: {

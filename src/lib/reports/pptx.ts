@@ -7,6 +7,7 @@ import { reportMetrics } from "@/lib/reports/metrics";
 import { REPORT_SERIES_GROUPS } from "@/lib/reports/seriesData";
 import { arrivalRevenueDisplayRows } from "@/lib/reports/arrivalRevenue";
 import { kolOfferLabels, selectedKolPerformance, selectedMainPerformance } from "@/lib/reports/kolPerformance";
+import { reportLeadDataNotice } from "@/lib/reports/presentationUtils";
 import type { ReportMetrics, ReportRevenueMetrics, ReportSeriesGroupKey, ReportSnapshot } from "@/lib/reports/types";
 
 export const REPORT_PRESENTATION_TEMPLATE = "cs-ad-series-v1";
@@ -379,14 +380,18 @@ function pagesFor(snapshot: ReportSnapshot, sourceSlides: Document[]): Page[] {
   const shortPeriod = `${startMonth}/${startDay}–${snapshot.current.startDate.slice(0, 7) === snapshot.current.endDate.slice(0, 7) ? endDay : `${endMonth}/${endDay}`}`;
   const totals = snapshot.current.totals;
   const covered = groups.some(group => group.metrics.spend !== null);
+  const leadUnavailable = snapshot.dataQuality.leadDataStatus === "unavailable";
   const cost = (value: number | null, spend: number | null) => spend === null ? "未有資料" : value === null ? "不適用" : formatter.format(value);
   const pages: Page[] = [
-    { exemplar: 1, shapes: { 38: snapshot.current.label, 40: String(totals.leads), 42: String(totals.bookings), 44: String(totals.shows), 46: String(totals.noShows) } },
+    { exemplar: 1, shapes: { 38: snapshot.current.label, 39: reportLeadDataNotice(snapshot), 40: leadUnavailable ? "—" : String(totals.leads), 42: leadUnavailable ? "—" : String(totals.bookings), 44: leadUnavailable ? "—" : String(totals.shows), 46: leadUnavailable ? "—" : String(totals.noShows) } },
     { exemplar: 2, shapes: { 188: snapshot.dataQuality.spendCompleteBrandDays < snapshot.dataQuality.spendExpectedBrandDays ? "部分廣告費未齊" : "" }, tables: [[...groups.map(group => [group.label, money(group.metrics.spend), group.metrics.spend === null ? "未有資料" : shortPeriod, "—"]), ["已入帳合計", money(covered ? groups.reduce((value, group) => value + (group.metrics.spend ?? 0), 0) : null), "", ""]]] },
+  ];
+  if (leadUnavailable) return pages;
+  pages.push(
     { exemplar: 3, tables: [groups.map(group => [group.label, group.metrics.spend === null ? "未有資料" : shortPeriod, money(group.metrics.spend), ...[group.metrics.cpl, group.metrics.costPerBooking, group.metrics.costPerShow].map(value => group.available ? cost(value, group.metrics.spend) : "未有資料")])] },
     ...revenuePages(snapshot, sourceSlides[2]),
     { exemplar: 4, shapes: { 58: series?.warnings[0] ?? "" }, tables: [[...groups.map(group => [group.label, ...(group.available ? efficiencyCells(group.metrics) : dash(6))]), ["合計", ...efficiencyCells(totals)]]] },
-  ];
+  );
   for (const daily of chunks(snapshot.daily, 7)) pages.push({ exemplar: 5, tables: [[...daily.map(row => [row.date.slice(5).replace("-", "/"), ...metricCells(row.metrics)]), ["合計", ...metricCells(sum(daily.map(row => row.metrics)))]]] });
   const dateChunks = chunks(snapshot.daily.map(row => row.date), 7);
   for (let pair = 0; pair < 3; pair++) for (const dates of dateChunks) {

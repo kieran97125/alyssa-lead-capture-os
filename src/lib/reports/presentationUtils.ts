@@ -125,6 +125,17 @@ export function dateTimeHkt(value: string | null) {
   }).format(date)} HKT`;
 }
 
+export function reportLeadDataNotice(snapshot: ReportSnapshot) {
+  const quality = snapshot.dataQuality;
+  if (quality.leadDataStatus === "unavailable") return "所選期間未有可核實嘅已發布漏斗數據";
+  if (quality.leadDataStatus === "last_published") {
+    const deferred = quality.deferredBookings ? ` · ${quality.deferredBookings} 宗預約待核` : "";
+    return `Lead Sheet 上次發布 ${dateTimeHkt(quality.sourceLastSuccessAt)} · 截至 ${quality.leadVerifiedThrough}${deferred}`;
+  }
+  if (quality.supplementalUnavailable) return "漏斗數據已核實 · 部分附加明細待核";
+  return "";
+}
+
 export function primaryMetricRows(metrics: ReportMetrics) {
   return [
     ["廣告費", money(metrics.spend), metrics.spend],

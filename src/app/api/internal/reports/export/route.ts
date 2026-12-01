@@ -48,7 +48,7 @@ export async function POST(request: Request) {
     }
     const headers = new Headers({
       "cache-control": "private, no-store, max-age=0",
-      "content-disposition": `attachment; filename="${reportFilename(normalized.startDate, normalized.endDate, normalized.format)}"`,
+      "content-disposition": `attachment; filename="${reportFilename(snapshot.current.startDate, snapshot.current.endDate, normalized.format)}"`,
       "x-content-type-options": "nosniff",
       "x-report-id": snapshot.reportId,
       "x-report-snapshot-id": snapshot.snapshotId,

@@ -148,7 +148,7 @@ async function verifyRealSnapshotStore() {
   process.env.LEAD_AUDIT_ACTIVE_KEY_VERSION = "synthetic-test-v1";
   delete process.env.LEAD_AUDIT_DECRYPTION_KEYS_JSON;
   let state;
-  const valueAt = (row, field) => field.split("->").reduce((value, key) => value?.[key], row);
+  const valueAt = (row, field) => field.split(/->>?/).reduce((value, key) => value?.[key], row);
   const databaseMock = () => ({ from(table) {
     assert.ok(["lead_sheet_audit_runs", "marketing_data_sources"].includes(table));
     const predicates = [];
@@ -162,6 +162,12 @@ async function verifyRealSnapshotStore() {
       not(field, operator, value) {
         assert.equal(operator, "is"); assert.equal(value, null);
         predicates.push((row) => valueAt(row, field) != null); return query;
+      },
+      or(value) {
+        const filter = value.match(/^(.+)\.is\.null,\1\.lte\.(.+)$/);
+        assert.ok(filter);
+        predicates.push((row) => valueAt(row, filter[1]) == null || valueAt(row, filter[1]) <= filter[2]);
+        return query;
       },
       is(field, value) {
         assert.equal(value, null);
@@ -337,20 +343,26 @@ async function verifyRealSnapshotStore() {
     resetStore(); state.runs = [makeRun("good-run", {}, payloadFor({ parsed: missingUpdate }))];
     assert.equal((await read()).groups[0].bookDate, null, "A Lead without A remains valid and must never acquire a Created At Book fallback");
 
-    const publishInput = { ...context, runId: "new-run", completedAt: "2026-10-06T08:16:00.000Z",
+    const publishInput = { ...context, runId: "new-run", startedAt: "2026-10-06T08:11:00.000Z",
+      completedAt: "2026-10-06T08:16:00.000Z", completedThroughDate: "2026-10-05",
       capturedAt: "2026-10-06T08:11:00.000Z", parsed };
     const preparePublication = () => {
       resetStore();
+      state.source.status = "syncing";
+      state.source.last_sync_at = publishInput.startedAt;
+      state.source.last_success_at = savedAt;
       state.runs.push({ id: "new-run", data_source_id: context.dataSourceId, status: "completed",
-        completed_at: "2026-10-06T08:15:00.000Z", summary_json: { count: 7, auditMetadata: "preserve-this" } });
+        started_at: publishInput.startedAt, completed_at: "2026-10-06T08:15:00.000Z",
+        summary_json: { count: 7, auditMetadata: "preserve-this" } });
     };
     for (const changed of [
       () => { state.source.status = "paused"; },
-      () => { state.source.status = "syncing"; },
+      () => { state.source.status = "connected"; },
       () => { state.source.last_sync_at = "different-owner"; },
-      () => { state.source.last_success_at = "2026-10-06T08:15:00.000Z"; },
       () => { state.source.configuration = { ...configuration, tabName: "changed-source" }; },
       () => { state.runs[1].status = "quarantined"; },
+      () => { state.runs[1].status = "failed"; },
+      () => { state.runs[1].started_at = "2026-10-06T08:10:00.000Z"; },
       () => { state.casMiss = true; },
     ]) {
       preparePublication();
@@ -362,18 +374,23 @@ async function verifyRealSnapshotStore() {
     }
     preparePublication();
     const lastGood = structuredClone(state.runs[0]);
-    state.source.last_sync_at = "2026-10-06T08:16:00+00:00";
-    state.source.last_success_at = "2026-10-06T08:16:00+00:00";
-    state.source.status = "warning";
+    state.source.last_sync_at = "2026-10-06T08:11:00+00:00";
+    state.runs[1].status = "failed";
+    state.runs[1].summary_json.dashboardPublicationOnly = true;
     await realStore.publishLeadDashboardSnapshot(publishInput);
     assert.equal(state.writeAttempts, 1, "Equivalent Postgres timestamptz offsets must retain the valid sync lock");
     assert.deepEqual(state.runs[0], lastGood);
     assert.equal(state.runs[1].summary_json.auditMetadata, "preserve-this");
     const encoded = JSON.stringify(state.runs[1].summary_json);
     assert.ok(!encoded.includes("Synthetic follow-up") && !encoded.includes("10000001") && !encoded.includes("GOS First"), "Snapshot storage must encrypt row content and identity");
+    assert.equal((await read()).loadedAt, savedAt, "An envelope staged by the in-flight sync is invisible until completion");
+    state.source.last_success_at = "2026-10-06T08:16:00+00:00";
     const published = await read();
     assert.deepEqual(published.groups, parsed.groups);
     assert.equal(published.loadedAt, state.runs[1].summary_json.leadDashboardSnapshot.publishedAt);
+    assert.equal(published.capturedAt, publishInput.capturedAt);
+    assert.equal(published.completedThroughDate, publishInput.completedThroughDate);
+    assert.equal(published.rowAuditDeferred, true);
     await assert.rejects(realStore.publishLeadDashboardSnapshot(publishInput), safeUnavailable, "An already published run must not be overwritten");
     assert.equal(state.writeAttempts, 1);
     console.log("PASS: real saved store encryption, context/AAD binding, accepted-run selection, malformed payloads, missing-A Lead, lock/config/quarantine/CAS failures and one-time atomic publication");
@@ -497,12 +514,17 @@ try {
   assert.equal(priorGood.live, true, "A later provider refresh failure must retain the last published good data");
   assert.deepEqual(counts(priorGood), [5, 5, 1, 1, 3]);
   assert.equal(priorGood.loadedAt, savedAt);
-  assert.deepEqual(priorGood.warnings, [], "Source health must not add the removed generic status paragraph to valid saved Lead data");
+  assert.match(priorGood.warnings.join(" "), /最近一次已發布/, "A failed refresh must label intact previous data");
   reset();source.status="warning";
   const successfulWithAuditWarnings = await getLeadDashboardSnapshot(filters, master);
   assert.equal(successfulWithAuditWarnings.live,true);
   assert.deepEqual(counts(successfulWithAuditWarnings),[5,5,1,1,3]);
   assert.deepEqual(successfulWithAuditWarnings.warnings,[]);
+  reset();
+  saved = { ...saved, rowAuditDeferred: true };
+  const auditDeferred = await getLeadDashboardSnapshot(filters, master);
+  assert.deepEqual(counts(auditDeferred), [5, 5, 1, 1, 3]);
+  assert.match(auditDeferred.warnings.join(" "), /詳細行記錄/);
 
   await verifyRealSnapshotStore();
 

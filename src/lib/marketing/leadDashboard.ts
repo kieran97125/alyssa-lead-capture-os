@@ -349,7 +349,16 @@ export async function getLeadDashboardSnapshot(
 
   try {
     const supabase = createSupabaseAdminClient();
-    const [sourceResult, brandsResult, spendFacts] = await Promise.all([
+    const warnings: string[] = [];
+    const spendResult = fetchDailySpendFacts({
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+      allowedBrandIds,
+    }).then(
+      (facts) => ({ ok: true as const, facts }),
+      () => ({ ok: false as const, facts: [] as DailySpendFact[] })
+    );
+    const [sourceResult, brandsResult] = await Promise.all([
       supabase
         .from("marketing_data_sources")
         .select("id,display_name,status,last_success_at,configuration")
@@ -361,11 +370,6 @@ export async function getLeadDashboardSnapshot(
         .from("brands")
         .select("id,name,slug,primary_color")
         .order("name", { ascending: true }),
-      fetchDailySpendFacts({
-        startDate: filters.startDate,
-        endDate: filters.endDate,
-        allowedBrandIds,
-      }),
     ]);
     if (sourceResult.error) throw sourceResult.error;
     if (brandsResult.error) throw brandsResult.error;
@@ -382,6 +386,7 @@ export async function getLeadDashboardSnapshot(
     const aliases = treatmentAliases(source.configuration.treatmentAliases);
     const parsed = await readPublishedLeadDashboardSnapshot({
       dataSourceId: source.id, configuration: source.configuration, brands,
+      lastSuccessAt: source.last_success_at,
     });
     const accountBrandIds = new Set(
       brandIdsForLeadAccount(visibleBrands, filters.accountId, "permission")
@@ -422,7 +427,7 @@ export async function getLeadDashboardSnapshot(
         LEAD_ACCOUNTS.map((account) => [account.id, account.color])
       ),
     };
-    const annotations = await getOperationalAnnotations({
+    const annotationsRead = getOperationalAnnotations({
       startDate: filters.startDate,
       endDate: filters.endDate,
       brands: reportingBrands.map((brand) => ({
@@ -430,8 +435,22 @@ export async function getLeadDashboardSnapshot(
         name: brand.name,
         color: brand.primary_color || "#5a2348",
       })),
+    }).catch(() => {
+      warnings.push("營銷活動標記暫時未能讀取。");
+      return [];
     });
-    const warnings: string[] = [];
+    const [{ ok: spendReady, facts: spendFacts }, annotations] = await Promise.all([
+      spendResult,
+      annotationsRead,
+    ]);
+    if (!spendReady) warnings.push("廣告費暫時未能讀取。Lead、預約及到店資料仍可查看。");
+    if (source.status === "syncing") warnings.push("Lead Sheet 更新進行中，以下顯示最近一次已發布嘅資料。");
+    if (source.status === "error") warnings.push("最新一輪 Lead Sheet 更新未完成，以下顯示最近一次已發布嘅資料。");
+    if (parsed.rowAuditDeferred) warnings.push("Lead 數據已更新，詳細行記錄留待下次同步保存。");
+    const pendingRegistrationRows = parsed.diagnostics.bookingRegistrationPendingRows ?? 0;
+    if (pendingRegistrationRows > 0) {
+      warnings.push(`${pendingRegistrationRows} 行預約身份待登記。相關 Lead 仍有計入，未核實嘅預約暫未計入。`);
+    }
     if (parsed.diagnostics.unknownBrandRows > 0) {
       warnings.push(
         `${parsed.diagnostics.unknownBrandRows} 行品牌未能對應，暫未計入 Dashboard。`

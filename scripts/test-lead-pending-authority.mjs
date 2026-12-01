@@ -114,22 +114,55 @@ assert.deepEqual(math.buildLeadDashboardModel({groups:preRegistration.groups,bra
   math.buildLeadDashboardModel({groups:postRegistration.groups,brands,filters:liveFilters}).totals,
   'Registering the row ID must not change any metric');
 assert.equal(preRegistration.groups.length,1);assert.equal(preRegistration.groups[0].pendingAppointment,null);
+assert.equal(preRegistration.diagnostics.bookingRegistrationPendingRows,undefined);
 for(const change of [r=>{r[2]='已預約';},r=>{r[6]='2026-10-09';},r=>{r[7]='2026-10-07';}]) {
  const changed=structuredClone(newRows);change(changed[0]);
- assert.throws(()=>parser.buildLeadSheetGroups({...newInput,rows:changed,pendingAppointmentAuthority:p.parseLeadPendingAppointmentAuthority(pendingBridge,[p.PENDING_REGISTRY_HEADERS])}),e=>e.reason==='bridge_registration_pending');
+ const inputs={...newInput,rows:changed};
+ const isolated=parser.aggregateLeadSheetPerformance({...inputs,
+   pendingAppointmentAuthority:p.parseLeadPendingAppointmentAuthority(pendingBridge,[p.PENDING_REGISTRY_HEADERS]),
+   dailyThroughDate:'2026-10-31',activityThroughDate:'2026-10-31',pendingThroughDate:'2026-12-31'});
+ assert.equal(isolated.diagnostics.bookingRegistrationPendingRows,1);
+ assert.deepEqual(isolated.bookingRegistrationPendingMasterRows,[2]);
+ assert.deepEqual(isolated.metricFacts.map(fact=>fact.metricKind),['lead']);
+ const group=isolated.groups[0];
+ assert.equal(group.currentStatus,'lead');
+ assert.equal(group.bookDate,null);
+ assert.equal(group.pendingAppointment,null);
+ assert.equal(group.rows[0].confirmationDate,null);
+ assert.equal(group.rows[0].appointmentDate,null);
+ const repaired=parser.buildLeadSheetGroups({...inputs,pendingAppointmentAuthority:p.parseLeadPendingAppointmentAuthority(registeredBridge,[p.PENDING_REGISTRY_HEADERS])});
+ assert.equal(repaired.diagnostics.bookingRegistrationPendingRows,undefined);
+ const unchanged=structuredClone(newRows);change(unchanged[0]);
+ assert.deepEqual(changed,unchanged,'Reporting does not edit any source cells');
 }
 for(const change of [b=>{b[1][5]=false;},b=>{b[1][1]='GOS Beauty|p:10000901';},b=>{b[1][4]='appt-unowned';},b=>{b[1][0]='duplicate-present-id';}]) {
  const corrupt=structuredClone(pendingBridge);change(corrupt);
  assert.throws(()=>parser.buildLeadSheetGroups({...newInput,pendingAppointmentAuthority:p.parseLeadPendingAppointmentAuthority(corrupt,[p.PENDING_REGISTRY_HEADERS])}));
 }
-console.log('PASS: new unscheduled enquiry syncs before ID registration; metrics stable after registration; appointment evidence, Account mismatch, inconsistent flags and master drift still rejected.');
+console.log('PASS: new enquiries retain Lead ownership before ID registration; unowned appointment claims are isolated; Account mismatch, inconsistent flags and master drift still rejected.');
 
 const loc = load('src/lib/marketing/bookingRegistrationLocations.ts');
 const indices = [2, 4];
 const unregistered = structuredClone(bridge);
 for (const n of indices) Object.assign(unregistered[n-1], {0:'', 3:false, 4:'', 7:false});
-assert.throws(() => build(unregistered), error => error instanceof loc.BookingRegistrationError &&
-  JSON.stringify(error.locations) === JSON.stringify(indices.map(masterRow => ({masterRow}))) && error.counts.pendingSourceIds === 2);
+const isolated=build(unregistered);
+assert.equal(isolated.diagnostics.bookingRegistrationPendingRows,2);
+assert.deepEqual(isolated.bookingRegistrationPendingMasterRows,indices);
+assert.equal(isolated.groups[0].showDate,parsed.groups[0].showDate,'Independent registry Show is retained');
+assert.equal(isolated.groups[0].bookDate,null,'Unregistered booking date is not published');
+assert.equal(isolated.groups[1].noShowDate,parsed.groups[1].noShowDate,'Verified arrival outcomes remain available');
+
+const newestUnregistered=structuredClone(bridge);
+Object.assign(newestUnregistered[7],{0:'',3:false,4:'',7:false});
+const preserveOlder=build(newestUnregistered).groups[5];
+assert.equal(preserveOlder.currentRowNumber,7,'An unregistered newer row cannot displace a verified current booking');
+assert.equal(preserveOlder.pendingAppointment?.rowNumber,7);
+assert.equal(preserveOlder.pendingAppointment?.appointmentDate,'2026-10-09');
+assert.equal(preserveOlder.bookDate,'2026-10-02');
+const shiftedFirst=structuredClone(rows);
+shiftedFirst[6][1]='2026-09-30';
+const firstTouchIsolated=parser.buildLeadSheetGroups({...input,rows:shiftedFirst,pendingAppointmentAuthority:p.parseLeadPendingAppointmentAuthority(newestUnregistered,registry)});
+assert.equal(firstTouchIsolated.groups[5].firstTouchDate,'2026-09-30','A lead-only row still contributes its genuine first touch');
 const cols = Array.from({length:25}, (_,i) => 'col' + i);
 cols[2] = '跟進狀態'; cols[20] = 'Account';
 const columns = [...cols,'Omni Lead ID','Appointment ID'];

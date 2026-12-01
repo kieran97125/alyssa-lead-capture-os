@@ -80,6 +80,10 @@ export type ReportDataQuality = {
   sourceName: string;
   sourceStatus: string;
   sourceLastSuccessAt: string | null;
+  leadDataStatus?: "last_published" | "unavailable";
+  leadVerifiedThrough?: string;
+  deferredBookings?: number;
+  supplementalUnavailable?: boolean;
   spendCompleteBrandDays: number;
   spendExpectedBrandDays: number;
   factRows: number;
