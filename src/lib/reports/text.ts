@@ -5,7 +5,7 @@ import type {
 } from "@/lib/reports/types";
 import { arrivalRevenueDisplayRows } from "@/lib/reports/arrivalRevenue";
 import { selectedKolPerformance, selectedMainPerformance } from "@/lib/reports/kolPerformance";
-import { reportLeadDataNotice } from "@/lib/reports/presentationUtils";
+import { reportLeadDataNotice, reportSpendDataNotice } from "@/lib/reports/presentationUtils";
 
 function integer(value: number) {
   return Math.round(value).toLocaleString("zh-HK");
@@ -84,6 +84,7 @@ function breakdownLines(title: string, rows: ReportBreakdownRow[]) {
 
 export function renderReportText(snapshot: ReportSnapshot) {
   const notice = reportLeadDataNotice(snapshot);
+  const spendNotice = reportSpendDataNotice(snapshot);
   const lines: string[] = [
     `# ${snapshot.title}`,
     "",
@@ -93,6 +94,7 @@ export function renderReportText(snapshot: ReportSnapshot) {
     `Account 範圍：${snapshot.selection.accountLabels?.join("、") || "全部 Account"}`,
     `生成時間：${snapshot.generatedAt}`,
     ...(notice ? [notice] : []),
+    ...(spendNotice ? [spendNotice] : []),
     "",
     "## Dashboard 摘要",
     ...(snapshot.dataQuality.leadDataStatus === "unavailable"
@@ -160,9 +162,9 @@ export function renderReportText(snapshot: ReportSnapshot) {
     "## 數據完整度",
     `狀態：${snapshot.dataQuality.status}`,
     `Lead Source：${snapshot.dataQuality.sourceName}（${snapshot.dataQuality.sourceStatus}）`,
-    `Spend Coverage：${snapshot.dataQuality.spendCompleteBrandDays}/${snapshot.dataQuality.spendExpectedBrandDays} 個品牌日`,
+    `Spend Coverage：${spendNotice ? "未能核實" : `${snapshot.dataQuality.spendCompleteBrandDays}/${snapshot.dataQuality.spendExpectedBrandDays} 個品牌日`}`,
     `Lead Fact Rows：${snapshot.dataQuality.factRows}`,
-    `Spend Rows：${snapshot.dataQuality.spendRows}`
+    `Spend Rows：${spendNotice ? "未能核實" : snapshot.dataQuality.spendRows}`
   );
 
   if (snapshot.dataQuality.warnings.length > 0) {

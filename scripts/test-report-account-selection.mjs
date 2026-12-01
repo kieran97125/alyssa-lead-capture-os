@@ -206,6 +206,30 @@ production.missing = false; production.status = "connected"; production.spendFai
 const verifiedWithoutSpend = await build(normalize({ accountIds:["alyssa-main"], comparison:false }));
 assert.equal(verifiedWithoutSpend.current.totals.leads, 9);
 assert.match(verifiedWithoutSpend.dataQuality.warnings.join(" "), /未能讀取廣告費帳簿/);
+assert.equal(verifiedWithoutSpend.dataQuality.spendLedgerUnavailable, true);
+assert.equal(verifiedWithoutSpend.sources.find(source => source.name === "Daily Spend Ledger").status, "unavailable");
+assert.ok(verifiedWithoutSpend.actions.some(action => action.title === "核對廣告費帳簿"));
+const { renderReportText } = load("src/lib/reports/text.ts");
+const spendUnavailableText = renderReportText(verifiedWithoutSpend);
+assert.match(spendUnavailableText, /廣告費未能核實 · 成本指標暫未提供/);
+assert.match(spendUnavailableText, /Spend Coverage：未能核實/);
+assert.match(spendUnavailableText, /Spend Rows：未能核實/);
+assert.doesNotMatch(spendUnavailableText, /(?:Spend|CPL|CPBook|CPShow)：HK\$0/);
+savedLeadSnapshot = { capturedAt: "2026-10-06T04:00:00Z", completedThroughDate: "2026-10-05",
+  loadedAt: "2026-10-06T04:01:00Z", diagnostics: {}, groups: [group("g", "gos-beauty", "GOS Beauty")] };
+production.status = "syncing";
+const savedWithoutSpend = await build(normalize({ accountIds: ["gos-beauty"] }));
+assert.equal(savedWithoutSpend.dataQuality.leadDataStatus, "last_published");
+assert.equal(savedWithoutSpend.current.totals.leads, 1);
+assert.deepEqual(savedWithoutSpend.spendMix, []);
+for (const metrics of [savedWithoutSpend.current.totals, savedWithoutSpend.comparison.totals, savedWithoutSpend.series.groupRows[0].metrics]) {
+  assert.equal(metrics.spend, null);
+  assert.equal(metrics.cpl, null);
+  assert.equal(metrics.costPerBooking, null);
+  assert.equal(metrics.costPerShow, null);
+}
+savedLeadSnapshot = undefined;
+production.status = "connected";
 production.spendFailure = false;
 production.sourceFailure = true;
 const spendOnly = await build(normalize({ comparison:false }));

@@ -7,7 +7,7 @@ import { reportMetrics } from "@/lib/reports/metrics";
 import { REPORT_SERIES_GROUPS } from "@/lib/reports/seriesData";
 import { arrivalRevenueDisplayRows } from "@/lib/reports/arrivalRevenue";
 import { kolOfferLabels, selectedKolPerformance, selectedMainPerformance } from "@/lib/reports/kolPerformance";
-import { reportLeadDataNotice } from "@/lib/reports/presentationUtils";
+import { reportLeadDataNotice, reportSpendDataNotice } from "@/lib/reports/presentationUtils";
 import type { ReportMetrics, ReportRevenueMetrics, ReportSeriesGroupKey, ReportSnapshot } from "@/lib/reports/types";
 
 export const REPORT_PRESENTATION_TEMPLATE = "cs-ad-series-v1";
@@ -381,10 +381,11 @@ function pagesFor(snapshot: ReportSnapshot, sourceSlides: Document[]): Page[] {
   const totals = snapshot.current.totals;
   const covered = groups.some(group => group.metrics.spend !== null);
   const leadUnavailable = snapshot.dataQuality.leadDataStatus === "unavailable";
+  const spendNotice = reportSpendDataNotice(snapshot);
   const cost = (value: number | null, spend: number | null) => spend === null ? "未有資料" : value === null ? "不適用" : formatter.format(value);
   const pages: Page[] = [
     { exemplar: 1, shapes: { 38: snapshot.current.label, 39: reportLeadDataNotice(snapshot), 40: leadUnavailable ? "—" : String(totals.leads), 42: leadUnavailable ? "—" : String(totals.bookings), 44: leadUnavailable ? "—" : String(totals.shows), 46: leadUnavailable ? "—" : String(totals.noShows) } },
-    { exemplar: 2, shapes: { 188: snapshot.dataQuality.spendCompleteBrandDays < snapshot.dataQuality.spendExpectedBrandDays ? "部分廣告費未齊" : "" }, tables: [[...groups.map(group => [group.label, money(group.metrics.spend), group.metrics.spend === null ? "未有資料" : shortPeriod, "—"]), ["已入帳合計", money(covered ? groups.reduce((value, group) => value + (group.metrics.spend ?? 0), 0) : null), "", ""]]] },
+    { exemplar: 2, shapes: { 188: spendNotice || (snapshot.dataQuality.spendCompleteBrandDays < snapshot.dataQuality.spendExpectedBrandDays ? "部分廣告費未齊" : "") }, tables: [[...groups.map(group => [group.label, money(group.metrics.spend), group.metrics.spend === null ? "未有資料" : shortPeriod, "—"]), ["已入帳合計", money(covered ? groups.reduce((value, group) => value + (group.metrics.spend ?? 0), 0) : null), "", ""]]] },
   ];
   if (leadUnavailable) return pages;
   pages.push(

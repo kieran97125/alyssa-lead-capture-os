@@ -355,6 +355,7 @@ function buildNarrative(input: {
   brandRows: ReportBreakdownRow[];
   treatmentRows: ReportBreakdownRow[];
   coverage: { complete: number; expected: number };
+  spendLedgerUnavailable: boolean;
 }) {
   const insights: ReportNarrativeItem[] = [];
   const actions: ReportNarrativeItem[] = [];
@@ -418,7 +419,13 @@ function buildNarrative(input: {
       tone: "positive",
     });
   }
-  if (input.coverage.complete < input.coverage.expected) {
+  if (input.spendLedgerUnavailable) {
+    actions.push({
+      title: "核對廣告費帳簿",
+      detail: "帳簿恢復後再評估 CPL 同 CPA。",
+      tone: "attention",
+    });
+  } else if (input.coverage.complete < input.coverage.expected) {
     actions.push({
       title: "補齊廣告費記錄",
       detail: `目前完整 ${input.coverage.complete}/${input.coverage.expected} 個品牌日；未完整前成本指標只供方向判讀。`,
@@ -533,6 +540,7 @@ function fixtureData(brands: BrandSetting[], startDate: string, endDate: string)
   return {
     metricFacts,
     spendFacts,
+    spendLedgerUnavailable: false,
     source: {
       id: "fixture-lead-sheet",
       name: "Alyssa Workspace Lead Sheet",
@@ -648,7 +656,8 @@ async function loadProductionFacts(
   const [sourceRead, spendRead] = await Promise.allSettled([
     readSource(), fetchSpendFacts({ brandIds, startDate, endDate }),
   ]);
-  const readWarnings = spendRead.status === "fulfilled" ? [] : ["未能讀取廣告費帳簿，今次廣告費及相關成本指標暫未提供。"];
+  const spendLedgerUnavailable = spendRead.status === "rejected";
+  const readWarnings = spendLedgerUnavailable ? ["未能讀取廣告費帳簿，今次廣告費及相關成本指標暫未提供。"] : [];
   const spendFacts = spendRead.status === "fulfilled" ? spendRead.value : [];
   let source = sourceRead.status === "fulfilled" ? sourceRead.value : null;
   if (source?.lastSuccessAt && source.status === "connected") {
@@ -660,7 +669,7 @@ async function loadProductionFacts(
       if (afterRead?.id === source.id && afterRead.status === source.status &&
         afterRead.lastSyncAt === source.lastSyncAt && afterRead.lastSuccessAt === source.lastSuccessAt &&
         JSON.stringify(afterRead.configuration) === JSON.stringify(source.configuration)) {
-        return { metricFacts, spendFacts, source, leadDataStatus: undefined, leadVerifiedThrough: undefined, deferredBookings: undefined, readWarnings };
+        return { metricFacts, spendFacts, spendLedgerUnavailable, source, leadDataStatus: undefined, leadVerifiedThrough: undefined, deferredBookings: undefined, readWarnings };
       }
       source = afterRead;
     } catch (error) {
@@ -687,13 +696,13 @@ async function loadProductionFacts(
       }).metricFacts.filter(fact => brandIds.includes(fact.brandId) && fact.metricDate >= startDate &&
         fact.metricDate <= endDate && fact.metricDate <= leadVerifiedThrough)
         .map(({ count, ...fact }) => ({ ...fact, metricCount: count }));
-      return { metricFacts, spendFacts, source: { ...source, lastSuccessAt: saved.loadedAt },
+      return { metricFacts, spendFacts, spendLedgerUnavailable, source: { ...source, lastSuccessAt: saved.loadedAt },
         leadDataStatus: "last_published" as const, leadVerifiedThrough, deferredBookings, readWarnings };
     } catch (error) {
       console.warn("report_last_published_read_failed", leadSheetFailureDiagnostic(error));
     }
   }
-  return { metricFacts: [], spendFacts, source, leadDataStatus: "unavailable" as const,
+  return { metricFacts: [], spendFacts, spendLedgerUnavailable, source, leadDataStatus: "unavailable" as const,
     leadVerifiedThrough: undefined, deferredBookings: undefined, readWarnings };
 }
 
@@ -869,6 +878,7 @@ export async function buildReportSnapshot(
     brandRows,
     treatmentRows,
     coverage,
+    spendLedgerUnavailable: loaded.spendLedgerUnavailable,
   });
   if (leadDataStatus === "last_published") {
     warnings.push(`採用上次已發布嘅 Lead Sheet 數據，已核實至 ${verifiedThrough}。療程採用原始名稱，到店收益及 KOL 明細暫未提供。`);
@@ -876,7 +886,7 @@ export async function buildReportSnapshot(
   }
   if (!sourceAvailable) warnings.push("所選期間未有可核實嘅已發布 Lead Sheet 數據，漏斗及成本效率暫未提供。");
   if (sourceAvailable && currentFacts.length === 0) warnings.push("揀選日期內未有 Lead Sheet 漏斗彙總。");
-  if (coverage.complete < coverage.expected) {
+  if (!loaded.spendLedgerUnavailable && coverage.complete < coverage.expected) {
     warnings.push(`廣告費完整度為 ${coverage.complete}/${coverage.expected} 個品牌日；成本指標只供方向判讀。`);
   }
   const qualityStatus =
@@ -956,6 +966,7 @@ export async function buildReportSnapshot(
       ...(verifiedThrough ? { leadVerifiedThrough: verifiedThrough } : {}),
       ...(loaded.deferredBookings ? { deferredBookings: loaded.deferredBookings } : {}),
       ...(supplementalUnavailable ? { supplementalUnavailable } : {}),
+      ...(loaded.spendLedgerUnavailable ? { spendLedgerUnavailable: true } : {}),
       spendCompleteBrandDays: coverage.complete,
       spendExpectedBrandDays: coverage.expected,
       factRows: currentFacts.length,
@@ -973,7 +984,7 @@ export async function buildReportSnapshot(
       },
       {
         name: "Daily Spend Ledger",
-        status: coverage.complete === coverage.expected ? "complete" : "partial",
+        status: loaded.spendLedgerUnavailable ? "unavailable" : coverage.complete === coverage.expected ? "complete" : "partial",
         lastSuccessAt: null,
       },
     ],
