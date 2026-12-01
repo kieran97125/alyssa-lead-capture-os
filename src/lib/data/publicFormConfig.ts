@@ -76,6 +76,34 @@ function publicFormRecord(form: PublicRecord): PublicRecord {
   };
 }
 
+// Retry only transient read errors. Never serve an unverified offer as a
+// successful configuration; the existing cache and terminal results stay intact.
+async function readPublicFormQuery<T extends { error: { code?: string } | null; status?: number }>(
+  stage: string, read: (signal: AbortSignal) => PromiseLike<T>
+): Promise<T> {
+  let result = await read(AbortSignal.timeout(6_000));
+  const status = result.status;
+  const code = result.error?.code;
+  const transient = result.error && (
+    status === 0 || status === 408 || status === 429 ||
+    (typeof status === "number" && status >= 500 && status <= 599) ||
+    /^(?:PGRST00[0-3]|57014|53300|57P0[123]|08[0-9A-Z]{3})$/.test(code ?? "")
+  );
+  if (transient) {
+    await new Promise(resolve => setTimeout(resolve, 150 + Math.floor(Math.random() * 150)));
+    result = await read(AbortSignal.timeout(6_000));
+  }
+  if (result.error && !(stage === "forms" && result.error.code === "PGRST116")) {
+    const errorCode = result.error.code ?? "";
+    console.warn("public_form_config_read_failed", {
+      stage, status: result.status ?? null,
+      code: /^[A-Z0-9_]{1,32}$/.test(errorCode) ? errorCode : "unknown",
+      attempts: transient ? 2 : 1,
+    });
+  }
+  return result;
+}
+
 async function loadPublicFormConfig(
   token: string
 ): Promise<PublicFormConfigResult> {
@@ -113,13 +141,13 @@ async function loadPublicFormConfig(
   }
 
   const supabase = createSupabaseAdminClient();
-  const { data: form, error: formError } = await supabase
+  const { data: form, error: formError } = await readPublicFormQuery("forms", signal => supabase
     .from("forms")
     .select(
       "id,public_form_token,brand_id,status,allowed_domains,default_treatment_id,default_package_id,package_selection_mode,default_branch_id,conversion_mode,success_redirect_url"
     )
     .eq("public_form_token", token)
-    .single();
+    .abortSignal(signal).single());
 
   if (formError && formError.code !== "PGRST116") return unavailableConfig();
   if (!form) {
@@ -142,25 +170,25 @@ async function loadPublicFormConfig(
 
   const [brandResult, treatmentsResult, branchesResult] =
     await Promise.all([
-      supabase
+      readPublicFormQuery("brands", signal => supabase
         .from("brands")
         .select(
           "id,name,slug,legal_page_url,legal_link_label,privacy_url,disclaimer_url,operator_name,meta_pixel_id,meta_pixel_pageview_on_embed"
         )
         .eq("id", form.brand_id)
-        .single(),
-      supabase
+        .abortSignal(signal).single()),
+      readPublicFormQuery("treatments", signal => supabase
         .from("treatments")
         .select("id,name,slug,description")
         .eq("brand_id", form.brand_id)
         .eq("status", "active")
-        .order("created_at", { ascending: true }),
-      supabase
+        .order("created_at", { ascending: true }).abortSignal(signal)),
+      readPublicFormQuery("branches", signal => supabase
         .from("branches")
         .select("id,name,opening_hours")
         .eq("brand_id", form.brand_id)
         .eq("status", "active")
-        .order("created_at", { ascending: true }),
+        .order("created_at", { ascending: true }).abortSignal(signal)),
     ]);
 
   if (brandResult.error || treatmentsResult.error || branchesResult.error || !brandResult.data) {
@@ -173,18 +201,18 @@ async function loadPublicFormConfig(
   const treatmentIds = (treatments ?? []).map((item) => item.id);
   const [{ data: formPackages, error: formPackagesError }, formBranchesResult] =
     await Promise.all([
-      supabase
+      readPublicFormQuery("form_packages", signal => supabase
         .from("form_packages")
         .select("package_id,is_default,is_active,display_order")
         .eq("form_id", form.id)
         .eq("is_active", true)
-        .order("display_order", { ascending: true }),
-      supabase
+        .order("display_order", { ascending: true }).abortSignal(signal)),
+      readPublicFormQuery("form_branches", signal => supabase
         .from("form_branches")
         .select("branch_id,is_default,is_active,display_order")
         .eq("form_id", form.id)
         .eq("is_active", true)
-        .order("display_order", { ascending: true }),
+        .order("display_order", { ascending: true }).abortSignal(signal)),
     ]);
   if (formPackagesError || formBranchesResult.error) return unavailableConfig();
   const selectedPackageIds =
@@ -197,7 +225,7 @@ async function loadPublicFormConfig(
         : [];
   const { data: packageRows, error: packagesError } =
     treatmentIds.length > 0
-      ? await supabase
+      ? await readPublicFormQuery("packages", signal => supabase
           .from("packages")
           .select(
             "id,treatment_id,name,group_name,original_price,promo_price,currency,payment_required,display_order"
@@ -208,7 +236,7 @@ async function loadPublicFormConfig(
             selectedPackageIds.length > 0 ? selectedPackageIds : ["__none__"]
           )
           .eq("status", "active")
-          .order("created_at", { ascending: true })
+          .order("created_at", { ascending: true }).abortSignal(signal))
       : { data: [], error: null };
   if (packagesError) return unavailableConfig();
   const packageOrder = new Map(
