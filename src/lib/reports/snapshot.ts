@@ -51,6 +51,8 @@ import { buildReportSeries, type SeriesMetricFact } from "@/lib/reports/seriesDa
 import { accountsForAllowedBrands, brandIdsForLeadAccount, leadAccountById } from "@/lib/marketing/leadAccountScope";
 import { type LeadTableSourceConfiguration } from "@/lib/integrations/googleSheetsLeadTable";
 import { leadSheetFailureDiagnostic } from "@/lib/marketing/leadSheetSyncDiagnostics";
+import { aggregateLeadSheetMetricGroups } from "@/lib/marketing/googleSheetsMetricParser";
+import { readPublishedLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
 import { buildArrivalRevenue } from "@/lib/reports/arrivalRevenue";
 import { buildMainReportPerformance, includesMainKolReport } from "@/lib/reports/kolPerformance";
 import { ReportTreatmentCategoryError, type ReportTreatmentClassifier } from "@/lib/reports/treatmentCategories";
@@ -71,6 +73,7 @@ type SourceFact = {
   id: string;
   name: string;
   status: string;
+  lastSyncAt?: string | null;
   lastSuccessAt: string | null;
   configuration?: LeadTableSourceConfiguration & { brandAliases?: Record<string, string> };
 };
@@ -86,6 +89,7 @@ type BaseCounts = {
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_REPORT_DAYS = 366;
 const PAGE_SIZE = 1000;
+const SUPPLEMENTAL_READ_TIMEOUT_MS = 75_000;
 
 export class ReportExportError extends Error {
   constructor(
@@ -535,6 +539,10 @@ function fixtureData(brands: BrandSetting[], startDate: string, endDate: string)
       status: "connected",
       lastSuccessAt: new Date().toISOString(),
     } satisfies SourceFact,
+    leadDataStatus: undefined,
+    leadVerifiedThrough: undefined,
+    deferredBookings: undefined,
+    readWarnings: [],
   };
 }
 
@@ -555,6 +563,8 @@ async function fetchMetricFacts(input: {
       .gte("metric_date", input.startDate)
       .lte("metric_date", input.endDate)
       .order("metric_date", { ascending: true })
+      .order("metric_kind", { ascending: true })
+      .order("dimension_key", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
     if (error) throw error;
     const page = (data ?? []) as Array<Record<string, unknown>>;
@@ -591,6 +601,8 @@ async function fetchSpendFacts(input: {
       .gte("spend_date", input.startDate)
       .lte("spend_date", input.endDate)
       .order("spend_date", { ascending: true })
+      .order("brand_id", { ascending: true })
+      .order("spend_type", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
     if (error) throw error;
     const page = (data ?? []) as Array<Record<string, unknown>>;
@@ -615,30 +627,74 @@ async function loadProductionFacts(
   endDate: string
 ) {
   const supabase = createSupabaseAdminClient();
-  const { data, error } = await supabase
-    .from("marketing_data_sources")
-    .select("id,display_name,status,last_success_at,configuration")
-    .eq("provider_key", "google_sheets")
-    .eq("configuration->>sourceProfile", "alyssa_workspace_lead_funnel")
-    .limit(1)
-    .maybeSingle();
-  if (error) throw error;
-  const source = data
-    ? ({
-        id: String(data.id),
-        name: String(data.display_name || "Lead Sheet"),
-        status: String(data.status || "draft"),
-        lastSuccessAt: typeof data.last_success_at === "string" ? data.last_success_at : null,
-        configuration: data.configuration as SourceFact["configuration"],
-      } satisfies SourceFact)
-    : null;
-  const [metricFacts, spendFacts] = await Promise.all([
-    source
-      ? fetchMetricFacts({ sourceId: source.id, brandIds, startDate, endDate })
-      : Promise.resolve([]),
-    fetchSpendFacts({ brandIds, startDate, endDate }),
+  async function readSource(): Promise<SourceFact | null> {
+    const { data, error } = await supabase.from("marketing_data_sources")
+      .select("id,display_name,status,last_sync_at,last_success_at,configuration")
+      .eq("provider_key", "google_sheets")
+      .eq("configuration->>sourceProfile", "alyssa_workspace_lead_funnel")
+      .neq("status", "paused").maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      name: String(data.display_name || "Lead Sheet"),
+      status: String(data.status || "draft"),
+      lastSyncAt: data.last_sync_at,
+      lastSuccessAt: data.last_success_at,
+      configuration: data.configuration as SourceFact["configuration"],
+    };
+  }
+
+  const [sourceRead, spendRead] = await Promise.allSettled([
+    readSource(), fetchSpendFacts({ brandIds, startDate, endDate }),
   ]);
-  return { metricFacts, spendFacts, source };
+  const readWarnings = spendRead.status === "fulfilled" ? [] : ["未能讀取廣告費帳簿，今次廣告費及相關成本指標暫未提供。"];
+  const spendFacts = spendRead.status === "fulfilled" ? spendRead.value : [];
+  let source = sourceRead.status === "fulfilled" ? sourceRead.value : null;
+  if (source?.lastSuccessAt && source.status === "connected") {
+    try {
+      const metricFacts = await fetchMetricFacts({ sourceId: source.id, brandIds, startDate, endDate });
+      const afterRead = await readSource();
+      // Fact tables may be rewritten while a refresh is running. Across the
+      // whole paginated read, use them only on the same completed generation.
+      if (afterRead?.id === source.id && afterRead.status === source.status &&
+        afterRead.lastSyncAt === source.lastSyncAt && afterRead.lastSuccessAt === source.lastSuccessAt &&
+        JSON.stringify(afterRead.configuration) === JSON.stringify(source.configuration)) {
+        return { metricFacts, spendFacts, source, leadDataStatus: undefined, leadVerifiedThrough: undefined, deferredBookings: undefined, readWarnings };
+      }
+      source = afterRead;
+    } catch (error) {
+      console.warn("report_lead_fact_read_failed", leadSheetFailureDiagnostic(error));
+    }
+  }
+  if (source?.configuration && source.lastSuccessAt && ["syncing", "error", "connected", "warning"].includes(source.status)) {
+    try {
+      // The snapshot fingerprint includes the entire operational Brand catalog.
+      // Do not apply that catalog to the user's permissions or report scope.
+      const { data: brands, error } = await supabase.from("brands").select("id,name,slug").order("name", { ascending: true });
+      if (error || !brands?.length) throw new Error("Lead snapshot brand catalog unavailable");
+      const saved = await readPublishedLeadDashboardSnapshot({
+        dataSourceId: source.id, configuration: source.configuration, brands,
+        lastSuccessAt: source.lastSuccessAt,
+      });
+      const leadVerifiedThrough = saved.completedThroughDate ?? getHkMonthContext(new Date(saved.capturedAt)).throughDate;
+      const deferredBookings = saved.diagnostics.bookingRegistrationPendingRows;
+      if (deferredBookings) readWarnings.push(`${deferredBookings} 宗預約身份待核，相關預約數暫未計入。`);
+      if (saved.rowAuditDeferred) readWarnings.push("詳細變更審核待補跑；本報告沿用已驗證嘅漏斗數據。");
+      const metricFacts = aggregateLeadSheetMetricGroups(saved, {
+        dailyThroughDate: leadVerifiedThrough, activityThroughDate: leadVerifiedThrough,
+        pendingThroughDate: leadVerifiedThrough, retainArrivalDates: true,
+      }).metricFacts.filter(fact => brandIds.includes(fact.brandId) && fact.metricDate >= startDate &&
+        fact.metricDate <= endDate && fact.metricDate <= leadVerifiedThrough)
+        .map(({ count, ...fact }) => ({ ...fact, metricCount: count }));
+      return { metricFacts, spendFacts, source: { ...source, lastSuccessAt: saved.loadedAt },
+        leadDataStatus: "last_published" as const, leadVerifiedThrough, deferredBookings, readWarnings };
+    } catch (error) {
+      console.warn("report_last_published_read_failed", leadSheetFailureDiagnostic(error));
+    }
+  }
+  return { metricFacts: [], spendFacts, source, leadDataStatus: "unavailable" as const,
+    leadVerifiedThrough: undefined, deferredBookings: undefined, readWarnings };
 }
 
 function titleForScope(scope: string, brands: BrandSetting[]) {
@@ -713,7 +769,6 @@ export async function buildReportSnapshot(
   }
 
   const previousStartDate = previousMonthDate(request.startDate);
-  const previousEndDate = previousMonthDate(request.endDate);
   const combinedStart = request.comparison && previousStartDate < request.startDate
     ? previousStartDate
     : request.startDate;
@@ -724,71 +779,74 @@ export async function buildReportSnapshot(
   const loaded = hasSupabaseAdminEnv()
     ? await loadProductionFacts(brandIds, combinedStart, combinedEnd)
     : fixtureData(brandScoped, combinedStart, combinedEnd);
+  const verifiedThrough = loaded.leadVerifiedThrough;
+  const leadDataStatus = verifiedThrough && verifiedThrough < request.startDate ? "unavailable" : loaded.leadDataStatus;
+  const sourceAvailable = leadDataStatus !== "unavailable";
+  const endDate = sourceAvailable && verifiedThrough && verifiedThrough < request.endDate ? verifiedThrough : request.endDate;
+  const previousEndDate = previousMonthDate(endDate);
 
   const accountFacts = accountIds ? loaded.metricFacts.filter(fact => accountIds.includes(leadAccountById(fact.accountLabel)?.id ?? "")) : loaded.metricFacts;
   const selectedBrandIds = accountBrandIds ? new Set([...accountBrandIds, ...accountFacts.map(fact => fact.brandId)]) : null;
   const selectedBrands = selectedBrandIds ? brandScoped.filter(brand => selectedBrandIds.has(brand.id)) : brandScoped;
   const spendBrandIds = accountIds ? new Set(accountIds.flatMap(id => brandIdsForLeadAccount(selectedBrands, id, "spend"))) : null;
   const accountSpends = spendBrandIds ? loaded.spendFacts.filter(fact => spendBrandIds.has(fact.brandId)) : loaded.spendFacts;
-  const currentFacts = rangeFacts(accountFacts, request.startDate, request.endDate);
-  const currentSpends = rangeFacts(accountSpends, request.startDate, request.endDate);
-  const previousFacts = request.comparison
+  const currentFacts = sourceAvailable ? rangeFacts(accountFacts, request.startDate, endDate) : [];
+  const currentSpends = rangeFacts(accountSpends, request.startDate, endDate);
+  const previousFacts = request.comparison && sourceAvailable
     ? rangeFacts(accountFacts, previousStartDate, previousEndDate)
     : [];
-  const previousSpends = request.comparison
+  const previousSpends = request.comparison && sourceAvailable
     ? rangeFacts(accountSpends, previousStartDate, previousEndDate)
     : [];
   const source: SourceFact | null = loaded.source;
-  // Validated facts may retain source warnings without becoming unavailable.
-  const sourceAvailable = Boolean(source && (source.status === "connected" ||
-    source.status === "warning" && source.lastSuccessAt));
-  // Never publish a deck with stale totals while all brand groups are hidden.
-  // A failed source cannot prove the most recent facts are complete. Require a
-  // successful sync rather than silently producing an unusable report.
-  if (hasSupabaseAdminEnv() && !sourceAvailable) {
-    throw new ReportExportError(
-      "Lead Sheet 正在同步或未有可核實嘅同步資料；請先完成同步後再生成報告。",
-      503,
-      "report_lead_source_unavailable"
-    );
-  }
   let treatmentGrouping: ReportSnapshot["treatmentGrouping"];
   let classifyTreatment: ReportTreatmentClassifier | undefined;
   let arrivalRevenue: ReportSnapshot["arrivalRevenue"];
   let kolPerformance: ReportSnapshot["kolPerformance"];
   let mainPerformance: ReportSnapshot["mainPerformance"];
+  const warnings = [...loaded.readWarnings];
+  let supplementalUnavailable = false;
   const includeKolPerformance = includesMainKolReport(accountIds,
     accountsForAllowedBrands(brandScoped, brandIds).some(account => account.id === "alyssa-main"));
   if (!hasSupabaseAdminEnv() && process.env.ALYSSA_E2E_FIXTURES === "1" && includeKolPerformance) {
     kolPerformance = { version: "lead-sheet-kol-v1", readAt: new Date().toISOString(), startDate: request.startDate, endDate: request.endDate, rows: [] };
     mainPerformance = buildMainReportPerformance({ table: { headers: ["Account", "KOL", "療程", "優惠名稱", "Metric Date", "Metric Kind", "Metric Count", "Revenue", "Inquiry Key", "Source Order"], rows: [], readAt: kolPerformance.readAt }, startDate: request.startDate, endDate: request.endDate }).mainPerformance;
   }
-  if (hasSupabaseAdminEnv() && sourceAvailable) {
+  // Do not blend a known older funnel snapshot with newer live Sheet totals.
+  if (hasSupabaseAdminEnv() && !leadDataStatus) {
     const configuration = source!.configuration;
-    let tables: Awaited<ReturnType<typeof readClassifiedReportSources>>["tables"];
+    let tables: Awaited<ReturnType<typeof readClassifiedReportSources>>["tables"] | undefined;
     try {
       if (!configuration) throw new Error("Missing report source configuration");
-      ({ tables, classifyTreatment } = await readClassifiedReportSources(configuration, { signal: options.signal, includeKolPerformance }));
+      const timeout = AbortSignal.timeout(SUPPLEMENTAL_READ_TIMEOUT_MS);
+      const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+      ({ tables, classifyTreatment } = await readClassifiedReportSources(configuration, { signal, includeKolPerformance }));
       treatmentGrouping = { version: "lead-sheet-treatment-categories-v1", readAt: tables.treatmentCategories.readAt };
     } catch (error) {
-      if (error instanceof ReportTreatmentCategoryError) {
-        throw new ReportExportError("未能核實療程分類，請稍後重新生成。", 503, "treatment_categories_unavailable");
-      }
+      options.signal?.throwIfAborted();
+      supplementalUnavailable = true;
       console.warn("report_source_read_failed", leadSheetFailureDiagnostic(error));
-      throw new ReportExportError(includeKolPerformance ? "未能核實療程分類、到店收益或 KOL 成效資料，請稍後重新生成。" : "未能核實療程分類及到店收益資料，請稍後重新生成。", 503, "report_sources_unavailable");
+      warnings.push(error instanceof ReportTreatmentCategoryError
+        ? "未能核實療程分類，今次按原始療程名稱展示。附加資料待核。"
+        : "未能核實療程分類及到店收益明細，今次先提供已發布漏斗。");
+      if (includeKolPerformance) warnings.push("KOL 成效明細暫待核實。");
     }
-    try {
-      arrivalRevenue = buildArrivalRevenue({ table: tables.arrivalRevenue, brands: brandScoped, brandAliases: configuration!.brandAliases,
-        accountIds, startDate: request.startDate, endDate: request.endDate, spendFacts: currentSpends, classifyTreatment });
-    } catch {
-      throw new ReportExportError("未能核實到店收益資料，請稍後重新生成。", 503, "arrival_revenue_unavailable");
-    }
-    if (includeKolPerformance) {
+    if (tables && configuration) {
       try {
-        if (!tables.kolPerformance) throw new Error("KOL projection missing");
-        ({ kolPerformance, mainPerformance } = buildMainReportPerformance({ table: tables.kolPerformance, startDate: request.startDate, endDate: request.endDate }));
+        arrivalRevenue = buildArrivalRevenue({ table: tables.arrivalRevenue, brands: brandScoped, brandAliases: configuration.brandAliases,
+          accountIds, startDate: request.startDate, endDate: request.endDate, spendFacts: currentSpends, classifyTreatment });
       } catch {
-        throw new ReportExportError("未能核實 KOL 成效資料，請稍後重新生成。", 503, "kol_performance_unavailable");
+        supplementalUnavailable = true;
+        warnings.push("未能核實到店收益明細，今次暫未提供。");
+      }
+      if (includeKolPerformance) {
+        try {
+          if (!tables.kolPerformance) throw new Error("KOL projection missing");
+          ({ kolPerformance, mainPerformance } = buildMainReportPerformance({ table: tables.kolPerformance, startDate: request.startDate, endDate: request.endDate }));
+        } catch {
+          supplementalUnavailable = true;
+          warnings.push("KOL 成效明細暫待核實。");
+        }
       }
     }
   }
@@ -798,12 +856,12 @@ export async function buildReportSnapshot(
   const reportFacts = classify ? currentFacts.map(fact => ({ ...fact,
     treatmentLabel: classify(fact.accountLabel, fact.treatmentLabel) })) : currentFacts;
   const currentTotals = aggregateMetrics(currentFacts, currentSpends);
-  const previousTotals = request.comparison
+  const previousTotals = request.comparison && sourceAvailable
     ? aggregateMetrics(previousFacts, previousSpends)
     : null;
   const brandRows = buildBrandRows(selectedBrands, currentFacts, currentSpends);
   const treatmentRows = buildTreatmentRows(reportFacts);
-  const currentDates = listDates(request.startDate, request.endDate);
+  const currentDates = listDates(request.startDate, endDate);
   const coverage = spendCoverage(currentDates, spendBrandIds ? brandIds.filter(id => spendBrandIds.has(id)) : brandIds, currentSpends);
   const narrative = buildNarrative({
     current: currentTotals,
@@ -812,17 +870,19 @@ export async function buildReportSnapshot(
     treatmentRows,
     coverage,
   });
-  const warnings: string[] = [];
-  if (!source) warnings.push("未找到 Lead Sheet 資料來源；漏斗指標可能未有數據。");
-  if (source && !sourceAvailable) warnings.push("Lead Sheet 尚未完成成功同步，數據可能未更新。");
-  if (currentFacts.length === 0) warnings.push("揀選日期內未有 Lead Sheet 漏斗彙總。");
+  if (leadDataStatus === "last_published") {
+    warnings.push(`採用上次已發布嘅 Lead Sheet 數據，已核實至 ${verifiedThrough}。療程採用原始名稱，到店收益及 KOL 明細暫未提供。`);
+    if (endDate !== request.endDate) warnings.push(`原選結束日 ${request.endDate} 超出已核實日期，今次報告截至 ${endDate}。`);
+  }
+  if (!sourceAvailable) warnings.push("所選期間未有可核實嘅已發布 Lead Sheet 數據，漏斗及成本效率暫未提供。");
+  if (sourceAvailable && currentFacts.length === 0) warnings.push("揀選日期內未有 Lead Sheet 漏斗彙總。");
   if (coverage.complete < coverage.expected) {
     warnings.push(`廣告費完整度為 ${coverage.complete}/${coverage.expected} 個品牌日；成本指標只供方向判讀。`);
   }
   const qualityStatus =
     currentFacts.length === 0 && currentSpends.length === 0
       ? "missing"
-      : source?.status === "connected" && coverage.complete === coverage.expected
+      : !leadDataStatus && warnings.length === 0 && source?.status === "connected" && coverage.complete === coverage.expected
         ? "complete"
         : "partial";
   const generatedAt = new Date().toISOString();
@@ -857,8 +917,8 @@ export async function buildReportSnapshot(
     },
     current: {
       startDate: request.startDate,
-      endDate: request.endDate,
-      label: `${request.startDate} 至 ${request.endDate}`,
+      endDate,
+      label: `${request.startDate} 至 ${endDate}`,
       totals: currentTotals,
     },
     comparison: request.comparison && previousTotals
@@ -869,9 +929,9 @@ export async function buildReportSnapshot(
           totals: previousTotals,
         }
       : null,
-    daily: buildDailyRows(currentDates, currentFacts, currentSpends),
-    brandRows,
-    treatmentRows,
+    daily: sourceAvailable ? buildDailyRows(currentDates, currentFacts, currentSpends) : [],
+    brandRows: sourceAvailable ? brandRows : [],
+    treatmentRows: sourceAvailable ? treatmentRows : [],
     spendMix: buildSpendMix(currentSpends),
     ...(arrivalRevenue ? { arrivalRevenue } : {}),
     ...(kolPerformance ? { kolPerformance } : {}),
@@ -885,13 +945,17 @@ export async function buildReportSnapshot(
       sourceAvailable,
       accountIds,
     }),
-    insights: narrative.insights,
-    actions: narrative.actions,
+    insights: sourceAvailable ? narrative.insights : [],
+    actions: sourceAvailable ? narrative.actions : [],
     dataQuality: {
       status: qualityStatus,
       sourceName: source?.name || "Lead Sheet",
       sourceStatus: source?.status || "missing",
       sourceLastSuccessAt: source?.lastSuccessAt || null,
+      ...(leadDataStatus ? { leadDataStatus } : {}),
+      ...(verifiedThrough ? { leadVerifiedThrough: verifiedThrough } : {}),
+      ...(loaded.deferredBookings ? { deferredBookings: loaded.deferredBookings } : {}),
+      ...(supplementalUnavailable ? { supplementalUnavailable } : {}),
       spendCompleteBrandDays: coverage.complete,
       spendExpectedBrandDays: coverage.expected,
       factRows: currentFacts.length,

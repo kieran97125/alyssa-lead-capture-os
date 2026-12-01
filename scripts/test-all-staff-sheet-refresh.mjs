@@ -42,6 +42,11 @@ authenticated=true;allowed=true;ready=true;projectionReady=false;
 const warning=decodeURIComponent(await run(module.exports.refreshDashboardDataAction));
 assert.ok(warning.includes('command_status=success')&&warning.includes('廣告費暫未更新'),'Optional Spend export outage never reports a completed Lead sync as failed');
 assert.equal(projectionCalls,8,'Only successful authorized refreshes publish Spend');
+syncResults=[{ok:true,metricRows:17,analysisRows:8,auditStatus:'failed',bookingRegistration:{total:2,locations:[]}}];
+const partial=decodeURIComponent(await run(module.exports.refreshDashboardDataAction));
+assert.match(partial,/command_status=success/);
+assert.match(partial,/2 行預約身份待登記/);
+assert.match(partial,/同步數據已發布，逐行審核待下次補做/);
 for(const [failureReason,expected] of [
  ['managed_read_timeout','Google Sheet 回應逾時'],
  ['bridge_registration_pending','預約身份登記未完成'],
@@ -55,5 +60,5 @@ for(const [failureReason,expected] of [
  assert.equal(result.includes('需要再檢查'),false,'A classified failure must explain the actual next boundary');
  if(failureReason==='unclassified') assert.equal(result.includes('未發布新數據'),false,'Unknown failures can happen after writes; do not claim nothing was published');
 }
-assert.equal(projectionCalls,8,'Failed or busy refreshes never publish Spend');
+assert.equal(projectionCalls,9,'Failed or busy refreshes never publish Spend');
 console.log('PASS: all 7 active roles can refresh with their audit identity; unauthenticated/denied requests never sync; source administration remains Master-only');

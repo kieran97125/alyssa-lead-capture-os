@@ -13,11 +13,11 @@ const configuration = { dataset: "lead_funnel", sourceProfile: "alyssa_workspace
   spreadsheetId: "synthetic-sheet", tabName: "lead", headerRow: 1, maxRows: 30000 };
 const source = { id: "synthetic-source", display_name: "Synthetic Sheet", provider_key: "google_sheets",
   brand_id: null, configuration, status: "connected", last_sync_at: null };
-let mode, events, published, lastGood, requestedPurpose, lastQuery, reads, failures, diagnosticLogs;
+let mode, events, staged, published, lastGood, requestedPurpose, lastQuery, reads, failures, diagnosticLogs;
 const originalInfo = console.info, originalWarn = console.warn, originalError = console.error;
 console.info = console.warn = console.error = (...args) => { diagnosticLogs?.push(args); };
 function reset(nextMode = "success") {
-  mode = nextMode; events = []; published = []; lastGood = "previous-good";
+  mode = nextMode; events = []; staged = []; published = []; lastGood = "previous-good";
   reads = 0; failures = []; diagnosticLogs = [];
 }
 function database() {
@@ -45,7 +45,15 @@ function database() {
         else if (table === "marketing_data_sources" && operation === "update") {
           events.push(values.status === "syncing" ? "claim" : `source:${values.status}`);
           result.data = { id: source.id };
+          if (mode === "busy" && values.status === "syncing") result.data = null;
           if (mode === "fail-source-completion" && values.status === "connected") result.error = new Error("Synthetic completion failure");
+          else if (["connected", "warning"].includes(values.status)) {
+            assert.equal(staged.length, 1, "Publishing must finish before releasing the sync lease");
+            assert.ok(filters.some(([kind, field, value]) => kind === "eq" && field === "status" && value === "syncing"));
+            assert.ok(filters.some(([kind, field, value]) => kind === "eq" && field === "last_sync_at" && value === staged[0].startedAt));
+            published.push(staged[0]);
+            lastGood = staged[0];
+          }
         } else if (table === "marketing_daily_metrics" && operation === "read") result.data = [];
         else if (operation === "upsert") {
           const step = table === "marketing_daily_metrics" ? "daily" : "analysis";
@@ -80,8 +88,14 @@ const mocks = {
     captureLeadSheetAuditSnapshot: async () => {
       events.push("audit");
       if (mode === "fail-snapshot") throw new Error("Synthetic snapshot transaction failure");
+      if (mode === "defer-row-audit") throw { code: "57014" };
       return { runId: "synthetic-run", status: "completed",
         openAlerts: 0, quarantined: false, quarantineReason: null };
+    },
+    isTransientLeadSheetAuditFailure: (error) => error?.code === "57014",
+    deferLeadSheetAuditForDashboard: async () => {
+      events.push("audit-deferred");
+      return { runId: "deferred-run", status: "failed", openAlerts: 0, quarantined: false, quarantineReason: null };
     },
     recordLeadSheetAuditFailure: async (input) => { events.push("audit-failure"); failures.push(input); },
   },
@@ -90,10 +104,9 @@ const mocks = {
       events.push("publish");
       assert.ok(events.indexOf("daily") < events.indexOf("publish"));
       assert.ok(events.indexOf("delete-stale-analysis") < events.indexOf("publish"));
-      assert.ok(events.indexOf("source:connected") < events.indexOf("publish"));
+      assert.ok(!events.includes("source:connected"), "A second refresh cannot claim before staging completes");
       if (mode === "fail-publication") throw new Error("Synthetic publication failure");
-      published.push(input);
-      lastGood = input;
+      staged.push(input);
     },
   },
   "@/lib/marketing/pacing": { getHkMonthContext: () => ({ today: "2026-10-06", throughDate: "2026-10-05" }) },
@@ -124,7 +137,7 @@ function makePendingAuthority() {
 }
 const initial = await sync.syncMarketingDataSource(source.id);
 assert.equal(initial.ok, true, initial.message);
-assert.deepEqual(events, ["claim", "google-read", "audit", "daily", "analysis", "delete-stale-analysis", "source:connected", "publish", "sync-log"]);
+assert.deepEqual(events, ["claim", "google-read", "audit", "daily", "analysis", "delete-stale-analysis", "publish", "source:connected", "sync-log"]);
 assert.equal(published.length, 1);
 assert.equal(published[0].parsed.groups.length, 1);
 assert.equal(published[0].parsed.appointmentStatusProjection, "current-appointment-v1", "Aggregation and publication must retain current appointment availability");
@@ -139,9 +152,18 @@ for (const failure of ["missing-pending", "bad-coverage", "fail-snapshot", "fail
   assert.equal((await sync.syncMarketingDataSource(source.id)).ok, false, failure);
   assert.equal(lastGood, "previous-good", `${failure}: retain last-good snapshot`);
   assert.equal(published.length, 0);
-  if (failure !== "fail-publication") assert.ok(!events.includes("publish"));
+  if (!["fail-publication", "fail-source-completion"].includes(failure)) assert.ok(!events.includes("publish"));
   if (["missing-pending", "bad-coverage", "fail-snapshot"].includes(failure)) assert.ok(!events.includes("daily"));
 }
+reset("defer-row-audit");
+const degraded = await sync.syncMarketingDataSource(source.id);
+assert.equal(degraded.ok, true);
+assert.equal(degraded.auditStatus, "failed");
+assert.deepEqual(events, ["claim", "google-read", "audit", "audit-deferred", "daily", "analysis", "delete-stale-analysis", "publish", "source:warning", "sync-log"]);
+assert.equal(published[0].runId, "deferred-run");
+reset("busy");
+assert.equal((await sync.syncMarketingDataSource(source.id)).failureReason, "sync_busy");
+assert.deepEqual(events, ["claim"], "An existing sync owner keeps its lease without another read or write");
 for (const recovery of ["transient-coverage", "timeout-once"]) {
   reset(recovery);
   assert.equal((await sync.syncMarketingDataSource(source.id)).ok, true);

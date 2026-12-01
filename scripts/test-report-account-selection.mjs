@@ -13,6 +13,7 @@ let production = null;
 let revenueRows = [], revenueFailure = false;
 let categoryFailure = false, kolFailure = false;
 let reportReadOptions, snapshotWrites = 0;
+let savedLeadSnapshot;
 const categoryRows = [["Alyssa Main", "Sheet treatment", "Synthetic category"], ["Alyssa Main", "Synthetic treatment", "Synthetic category"]];
 const metricQueries = [];
 const mocks = {
@@ -29,19 +30,30 @@ const mocks = {
     }
   },
   "server-only": {},
+  "@/lib/marketing/leadDashboardSnapshotStore": { readPublishedLeadDashboardSnapshot: async input => {
+    assert.equal(input.dataSourceId, "synthetic-source");
+    assert.equal(input.lastSuccessAt, production.lastSuccessAt);
+    if (!savedLeadSnapshot) throw new Error("No saved snapshot");
+    return savedLeadSnapshot;
+  } },
   "@/lib/data/configuration": { getConfiguredBrands: async () => brands },
   "@/lib/supabase/admin": {
     hasSupabaseAdminEnv: () => production !== null,
     createSupabaseAdminClient: () => ({ from(table) {
       let ids = [], start = "", end = "";
       const query = {
-        select() { return query; }, eq() { return query; }, order() { return query; }, limit() { return query; },
+        select() { return query; }, eq() { return query; }, neq() { return query; },
+        order() { return table === "brands" ? Promise.resolve({ data: brands, error:null }) : query; },
         in(_column, values) { ids = values; if (table === "marketing_treatment_performance_daily") metricQueries.push(values); return query; },
         gte(_column, value) { start = value; return query; }, lte(_column, value) { end = value; return query; },
-        maybeSingle: async () => ({ data: production.missing ? null : { id: "synthetic-source", status: production.status ?? "connected", last_success_at: production.lastSuccessAt ?? null, display_name: "Synthetic Sheet", configuration: { sourceProfile: "alyssa_workspace_lead_funnel", spreadsheetId: "synthetic_workbook_12345678" } }, error: null }),
+        maybeSingle: async () => ({ data: production.missing ? null : { id: "synthetic-source", status: production.status ?? "connected", last_sync_at: production.lastSyncAt, last_success_at: production.lastSuccessAt ?? null, display_name: "Synthetic Sheet", configuration: { sourceProfile: "alyssa_workspace_lead_funnel", spreadsheetId: "synthetic_workbook_12345678" } }, error: production.sourceFailure ? Error("metadata unavailable") : null }),
         insert: async () => { snapshotWrites += 1; return { error: null }; },
-        range: async () => ({ data: (table === "marketing_treatment_performance_daily" ? production.metrics : production.spends)
-          .filter(row => ids.includes(row.brand_id) && (row.metric_date ?? row.spend_date) >= start && (row.metric_date ?? row.spend_date) <= end), error: null }),
+        range: async () => {
+          const metricRead = table === "marketing_treatment_performance_daily";
+          if (metricRead && production.changeDuringRead) production.status = "syncing";
+          return { data: (metricRead ? production.metrics : production.spends)
+            .filter(row => ids.includes(row.brand_id) && (row.metric_date ?? row.spend_date) >= start && (row.metric_date ?? row.spend_date) <= end), error: !metricRead && production.spendFailure ? Error("spend unavailable") : null };
+        },
       };
       return query;
     } }),
@@ -100,6 +112,7 @@ const directRequest = await build({ ...normalize({ accountIds: ["alyssa-aestheti
 assert.deepEqual(directRequest.current.totals, aesthetics.current.totals, "Direct snapshot callers also use Account-only scope");
 assert.notEqual(selected.snapshotSha256, all.snapshotSha256);
 production = {
+  lastSuccessAt: "2026-10-07T04:00:00Z",
   metrics: [
     ...["a", "m", "g", "not-authorized"].map((id, i) => ({ brand_id: id, brand_label: brands.find(brand => brand.id === id)?.name ?? "Denied",
       account_label: "Alyssa Main", metric_date: "2026-10-02", metric_kind: "lead", treatment_label: "Sheet treatment", metric_count: i + 2 })),
@@ -114,7 +127,10 @@ const noMainKol = await build(normalize({ accountIds: ["gos-beauty"], comparison
 assert.equal(reportReadOptions.includeKolPerformance, false);
 assert.equal(noMainKol.kolPerformance, undefined);
 kolFailure = true;
-await assert.rejects(build(normalize({ accountIds: ["alyssa-main"] })), error => error.code === "kol_performance_unavailable");
+const withoutKol = await build(normalize({ accountIds: ["alyssa-main"] }));
+assert.equal(withoutKol.kolPerformance, undefined);
+assert.ok(withoutKol.arrivalRevenue);
+assert.match(withoutKol.dataQuality.warnings.join(" "), /KOL 成效明細暫待核實/);
 kolFailure = false;
 assert.deepEqual(metricQueries[0], ["a", "m", "g", "i"], "Query every authorized Brand before selecting Account");
 assert.equal(mixedMain.current.totals.leads, 9, "Selected Account includes all its Brands, excludes other Accounts and denies unauthorized Brands");
@@ -130,55 +146,87 @@ const mainRevenue=await build(normalize({accountIds:['alyssa-main'],comparison:f
 assert.equal(mainRevenue.arrivalRevenue.treatmentRows[0].label,'Synthetic category','Revenue and funnel breakdowns share the native category');
 assert.deepEqual(mainRevenue.arrivalRevenue.accountRows.map(r=>r.accountId),['alyssa-main']);assert.equal(mainRevenue.arrivalRevenue.totals.totalRevenue,1000);assert.equal(mainRevenue.arrivalRevenue.totals.closeRate,1);assert.notEqual(mainRevenue.snapshotSha256,mixedMain.snapshotSha256);assert.equal(mainRevenue.current.totals.leads,mixedMain.current.totals.leads,'Financial data never changes Lead/Book/Show metrics');
 const beforeFailures = snapshotWrites;
-revenueFailure=true;await assert.rejects(build(normalize({accountIds:['alyssa-main']})),error=>error.code==='report_sources_unavailable'&&error.status===503);revenueFailure=false;revenueRows=[];
-categoryFailure=true;await assert.rejects(build(normalize({accountIds:['alyssa-main']})),error=>error.code==='treatment_categories_unavailable'&&error.status===503);categoryFailure=false;
-assert.equal(snapshotWrites, beforeFailures, 'Unverified report sources never publish a partial snapshot');
+revenueFailure=true;
+const withoutDetails = await build(normalize({accountIds:['alyssa-main']}));
+assert.equal(withoutDetails.current.totals.leads, 9);
+assert.equal(withoutDetails.arrivalRevenue, undefined);
+assert.equal(withoutDetails.dataQuality.supplementalUnavailable, true);
+revenueFailure=false;revenueRows=[];
+categoryFailure=true;
+const withoutCategories = await build(normalize({accountIds:['alyssa-main']}));
+assert.equal(withoutCategories.treatmentGrouping, undefined);
+assert.deepEqual(withoutCategories.series.treatmentRows.map(row=>row.label), ['Sheet treatment']);
+assert.equal(withoutCategories.current.totals.leads, 9);
+categoryFailure=false;
+assert.equal(snapshotWrites, beforeFailures + 2, 'Only independently verified information survives failed supplemental reads');
 const controller = new AbortController();
 await build(normalize({accountIds:['alyssa-main'],comparison:false}), {signal:controller.signal});
-assert.equal(reportReadOptions.signal,controller.signal,'The export deadline reaches the shared provider read');
+assert.ok(reportReadOptions.signal instanceof AbortSignal, 'Supplemental reads are time-bounded');
 const beforeAbort = snapshotWrites;
 controller.abort();
+assert.equal(reportReadOptions.signal.aborted,true,'The export cancellation reaches the shared provider read');
 await assert.rejects(build(normalize({accountIds:['alyssa-main']}), {signal:controller.signal}), error=>error.name==='AbortError');
 assert.equal(snapshotWrites,beforeAbort,'A cancelled export never persists a new snapshot');
-production.status = "warning"; production.lastSuccessAt = "2026-10-07T04:00:00Z";
-const validatedWarning = await build(normalize({ accountIds: ["alyssa-main"], comparison: false }));
-assert.equal(validatedWarning.series.groupRows[0].available, true, "Validated source facts remain visible despite row-quality warnings");
-assert.equal(validatedWarning.current.totals.leads, 9);
-assert.ok(!validatedWarning.dataQuality.warnings.some(message => message.includes("尚未完成成功同步")));
-production.lastSuccessAt = null;
-const beforeUnavailable = snapshotWrites;
-await assert.rejects(build(normalize({ accountIds: ["alyssa-main"], comparison: false })), error => error.code === "report_lead_source_unavailable" && error.status === 503, "Warning without a validated sync must not generate a partial report");
-production.status = "error"; production.lastSuccessAt = "2026-10-01T04:00:00Z";
-for (const format of ["pptx", "google_slides", "pdf", "txt"]) {
-  await assert.rejects(build(normalize({ accountIds: ["alyssa-main"], comparison: false, format })), error => error.code === "report_lead_source_unavailable" && error.status === 503 && error.message.includes("先完成同步"), `Old success does not mask a failed refresh for ${format}`);
+const group = (brandId, accountId, accountLabel) => ({ accountId, accountLabel, brandId,
+  brandLabel: brandId, treatmentLabel:"Verified treatment", firstTouchDate:"2026-10-02", bookDate:null,
+  showDate:null, noShowDate:null, pendingRowNumber:null, pendingAppointment:null,
+  sourceLabel:"", campaignLabel:"", branchLabel:"" });
+savedLeadSnapshot = { capturedAt:"2026-10-06T04:00:00Z", completedThroughDate:"2026-10-05",
+  loadedAt:"2026-10-06T04:01:00Z", rowAuditDeferred: true, diagnostics: { bookingRegistrationPendingRows: 2 },
+  groups: [group("a", "alyssa-main", "Alyssa Main"), group("g", "gos-beauty", "GOS Beauty"),
+    group("not-authorized", "alyssa-main", "Alyssa Main")] };
+for (const status of ["syncing", "error", "warning"]) {
+  production.status = status;
+  const saved = await build(normalize({ accountIds: ["alyssa-main"], comparison: false }));
+  assert.equal(saved.dataQuality.leadDataStatus, "last_published");
+  assert.equal(saved.dataQuality.sourceLastSuccessAt, savedLeadSnapshot.loadedAt);
+  assert.equal(saved.dataQuality.deferredBookings, 2);
+  assert.equal(saved.series.groupRows[0].available, true);
+  assert.equal(saved.current.totals.leads, 1, 'Use only authentic saved facts and keep the Account and Brand scope');
+  assert.equal(saved.current.endDate, '2026-10-05');
+  assert.equal(saved.kolPerformance, undefined, 'Do not mix live detail into older figures');
 }
+production.status = "connected"; production.changeDuringRead = true;
+const raced = await build(normalize({ accountIds: ["alyssa-main"], comparison: false }));
+assert.equal(raced.current.totals.leads, 1, 'Do not serve mutable facts if another refresh starts during the paginated read');
+production.changeDuringRead = false;
+const outside = await build(normalize({ startDate:"2026-10-06", accountIds:["alyssa-main"], comparison:false }));
+assert.equal(outside.dataQuality.leadDataStatus, "unavailable");
+assert.equal(outside.daily.length, 0);
+savedLeadSnapshot = undefined;
 for (const status of ["draft", "disabled"]) {
   production.status = status;
-  await assert.rejects(build(normalize({ accountIds: ["alyssa-main"], comparison: false })), error => error.code === "report_lead_source_unavailable" && error.status === 503, `${status} source cannot generate an incomplete report`);
+  const unavailable = await build(normalize({ accountIds: ["alyssa-main"], comparison: false }));
+  assert.equal(unavailable.dataQuality.leadDataStatus, "unavailable", `${status} must show unavailable Lead data`);
 }
 production.missing = true;
-await assert.rejects(build(normalize({ accountIds: ["alyssa-main"], comparison: false })), error => error.code === "report_lead_source_unavailable" && error.status === 503, "Missing source cannot generate an incomplete report");
-assert.equal(snapshotWrites, beforeUnavailable, "No invalid snapshot is saved");
-// Exercise the real export endpoint with the same synthetic source. All formats
-// share the snapshot builder, and none may report success or start rendering
-// when the source is unavailable.
+const missing = await build(normalize({ accountIds: ["alyssa-main"], comparison: false }));
+assert.equal(missing.dataQuality.leadDataStatus, "unavailable");
+production.missing = false; production.status = "connected"; production.spendFailure = true;
+const verifiedWithoutSpend = await build(normalize({ accountIds:["alyssa-main"], comparison:false }));
+assert.equal(verifiedWithoutSpend.current.totals.leads, 9);
+assert.match(verifiedWithoutSpend.dataQuality.warnings.join(" "), /未能讀取廣告費帳簿/);
+production.spendFailure = false;
+production.sourceFailure = true;
+const spendOnly = await build(normalize({ comparison:false }));
+assert.equal(spendOnly.dataQuality.leadDataStatus, "unavailable");
+assert.equal(spendOnly.current.totals.spend, 300);
+production.sourceFailure = false;
+// The real text route must report missing Lead without printing false zeroes.
 production.missing = false;
 production.status = "error";
 mocks["@/lib/reports/snapshot"] = load("src/lib/reports/snapshot.ts");
 mocks["@/lib/security/internalAccessServer"].requireModuleAccess = async () => ({ allowed: true });
 mocks["next/server"] = { NextResponse: { json: (body, init) => Response.json(body, init) } };
 const { POST } = load("src/app/api/internal/reports/export/route.ts");
-for (const format of ["pptx", "google_slides", "pdf", "txt"]) {
-  const response = await POST(new Request("https://example.invalid/api/internal/reports/export", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ format, accountIds: ["alyssa-main"], comparison: false }),
-  }));
-  assert.equal(response.status, 503, `${format} endpoint rejects an unavailable source`);
-  const body = await response.json();
-  assert.equal(body.code, "report_lead_source_unavailable");
-  assert.match(body.message, /先完成同步/);
-}
-assert.equal(snapshotWrites, beforeUnavailable, "Failed exports never persist snapshots in any format");
+const response = await POST(new Request("https://example.invalid/api/internal/reports/export", {
+  method: "POST", headers: { "content-type": "application/json" },
+  body: JSON.stringify({ format:"txt", accountIds: ["alyssa-main"], comparison: false }),
+}));
+assert.equal(response.status, 200);
+const body = await response.text();
+assert.match(body, /未有可核實嘅已發布漏斗數據/);
+assert.doesNotMatch(body, /(?:Lead|Book|Show)：0/);
 production = null;
 console.log("PASS: Account-only report selection includes every authorized Account Brand, ignores stale Brand filters, reconciles totals, rejects invalid/unauthorized Accounts and isolates KOL Spend");
 

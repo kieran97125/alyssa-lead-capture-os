@@ -1,7 +1,7 @@
 import { BookingRegistrationError } from "@/lib/marketing/bookingRegistrationLocations";
 import { arrivalOutcomeAuthorityError } from "@/lib/marketing/leadArrivalOutcomeAuthority";
 import { leadAccountById } from "@/lib/marketing/leadAccountScope";
-import type { LeadSheetLeadGroup, LeadPendingAppointment } from "@/lib/marketing/googleSheetsMetricParser";
+import type { LeadSheetGroupRow, LeadSheetLeadGroup, LeadPendingAppointment } from "@/lib/marketing/googleSheetsMetricParser";
 import type { LeadSheetSyncReason } from "@/lib/marketing/leadSheetSyncDiagnostics";
 
 export const PENDING_BRIDGE_HEADERS = ["Stable Source ID", "Metric Identity", "Current Master Source Row", "Verified Eligible Unique Source", "Current Appointment ID", "Exact Master Row Equality", "Metric Payload Eligible", "Source ID Unique"];
@@ -43,7 +43,18 @@ export function parseLeadPendingAppointmentAuthority(bridgeValues: unknown, regi
   }
   return { [validated]: {bridge,registry} };
 }
-export function applyLeadPendingAppointmentAuthority(groups: LeadSheetLeadGroup[], authority: LeadPendingAppointmentAuthority, dimensions: ReadonlyMap<number, Pick<LeadPendingAppointment,"brandId"|"brandLabel"|"treatmentLabel">>): LeadSheetLeadGroup[] {
+export function bookingRegistrationPending(authority: LeadPendingAppointmentAuthority, masterRow: number): boolean {
+  const data = authority?.[validated];
+  if (!data) throw arrivalOutcomeAuthorityError("projection_missing");
+  return data.bridge.get(masterRow)?.registrationPending ?? false;
+}
+
+export function registeredAppointmentStatusRows(rows: LeadSheetGroupRow[], isolated: ReadonlySet<number>): LeadSheetGroupRow[] {
+  const candidates = rows.filter(row => !isolated.has(row.rowNumber));
+  return candidates.length ? candidates : rows;
+}
+
+export function applyLeadPendingAppointmentAuthority(groups: LeadSheetLeadGroup[], authority: LeadPendingAppointmentAuthority, dimensions: ReadonlyMap<number, Pick<LeadPendingAppointment,"brandId"|"brandLabel"|"treatmentLabel">>, isolated: ReadonlySet<number>): LeadSheetLeadGroup[] {
   const data=authority?.[validated]; if (!data) throw arrivalOutcomeAuthorityError("projection_missing");
   const accepted = new Set<number>();
   const pendingRows: number[] = [];
@@ -63,7 +74,7 @@ export function applyLeadPendingAppointmentAuthority(groups: LeadSheetLeadGroup[
   if (pendingRows.length) throw new BookingRegistrationError(pendingRows.sort((a, b) => a - b));
   return groups.map(g => {
     // Match the Sheet's current row: whole updated/created day, then later source row.
-    const row=[...g.rows].sort((a,b)=>(b.lastUpdatedDate??b.createdDate??"9999-12-31").localeCompare(a.lastUpdatedDate??a.createdDate??"9999-12-31") || b.rowNumber-a.rowNumber)[0];
+    const row=[...registeredAppointmentStatusRows(g.rows, isolated)].sort((a,b)=>(b.lastUpdatedDate??b.createdDate??"9999-12-31").localeCompare(a.lastUpdatedDate??a.createdDate??"9999-12-31") || b.rowNumber-a.rowNumber)[0];
     const binding=data.bridge.get(row.rowNumber)!;
     const appointment=binding.pointer ? data.registry.get(binding.pointer) : undefined;
     if (binding.pointer && (!appointment || appointment.leadId !== binding.sourceId)) throw arrivalOutcomeAuthorityError("registry_pointer");

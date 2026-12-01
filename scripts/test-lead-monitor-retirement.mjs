@@ -35,7 +35,7 @@ function database() {
       const query = {
         select(value) { columns = value; state.reads.push({ table, columns }); return query; },
         eq(key, value) { filters.push([key, value]); return query; },
-        in() { return query; }, order() { return query; }, limit() { return query; },
+        in() { return query; }, order() { return query; }, limit() { return query; }, or() { return query; },
         abortSignal() { return query; },
         not() { publishedOnly = true; return query; }, is() { return query; },
         insert(value) { operation = "insert"; values = value; return query; },
@@ -48,7 +48,7 @@ function database() {
         },
         then(resolve, reject) {
           let result = { data: null, error: null };
-          if (table === "marketing_data_sources") result.data = { id: "source", configuration, status: "connected", last_sync_at: completedAt, last_success_at: completedAt };
+          if (table === "marketing_data_sources") result.data = { id: "source", configuration, status: "syncing", last_sync_at: completedAt, last_success_at: completedAt };
           else if (table === "lead_sheet_audit_snapshot_entries") {
             if (state.indexError) result.error = new Error("Synthetic optional index outage");
             else {
@@ -85,7 +85,7 @@ function database() {
       for (const entry of input.p_entries) assert.ok(versions.has(`${entry.recordKey}:${entry.contentHash}`), "Every current entry must resolve to a complete encrypted version");
       const id = `run-${state.runs.length + 1}`;
       state.versions = versions;
-      state.runs.push({ id, data_source_id: input.p_data_source_id, row_count: input.p_row_count, summary_json: input.p_summary, status: input.p_status });
+      state.runs.push({ id, data_source_id: input.p_data_source_id, row_count: input.p_row_count, summary_json: input.p_summary, status: input.p_status, started_at: input.p_started_at });
       state.entries.set(id, input.p_entries.map((entry) => ({ record_key: entry.recordKey, record_version: { content_hash: entry.contentHash } })));
       return { data: { runId: id, openAlerts: 0, warningCount: 0, criticalCount: 0 }, error: null };
     },
@@ -133,7 +133,7 @@ try {
     return value;
   };
   const publish = (runId, rows, changes = {}) => snapshots.publishLeadDashboardSnapshot({ dataSourceId: "source", configuration, brands,
-    runId, completedAt, capturedAt: completedAt, parsed: parsed(rows), ...changes });
+    runId, completedAt, startedAt: completedAt, capturedAt: completedAt, completedThroughDate: "2026-11-15", parsed: parsed(rows), ...changes });
   const read = () => snapshots.readPublishedLeadDashboardSnapshot({ dataSourceId: "source", configuration, brands });
 
   const first = await capture(beforeRows);
@@ -167,6 +167,16 @@ try {
   state.latestError = false;
   assert.equal(JSON.stringify(state.runs.at(-1).summary_json.leadDashboardSnapshot), previousEnvelope);
   assert.equal((await read()).diagnostics.acceptedRows, 3);
+  assert.equal(audit.isTransientLeadSheetAuditFailure({ code: "57014" }), true);
+  for (const error of [{ code: "23514" }, { code: "42501" }, new Error("Missing encryption key")]) {
+    assert.equal(audit.isTransientLeadSheetAuditFailure(error), false, "Do not defer archive integrity, permission or configuration failures");
+  }
+  const archiveDeferred = await audit.deferLeadSheetAuditForDashboard({ dataSourceId: "source", startedAt: completedAt });
+  assert.equal(archiveDeferred.status, "failed");
+  const carrier = state.inserts.pop();
+  assert.equal(carrier.values.status, "failed", "A dashboard-only carrier cannot become the next detailed archive baseline");
+  assert.equal(carrier.values.row_count, 0);
+  assert.deepEqual(carrier.values.summary_json, { dashboardPublicationOnly: true });
   const invalid = parsed(afterRows); invalid.diagnostics.acceptedRows += 1;
   const publicationCount = state.publications;
   await assert.rejects(publish(recovered.runId, afterRows, { parsed: invalid }), /未有可核對/);

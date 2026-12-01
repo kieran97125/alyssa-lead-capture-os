@@ -14,6 +14,8 @@ import {
 } from "@/lib/integrations/googleSheetsLeadTable";
 import {
   captureLeadSheetAuditSnapshot,
+  deferLeadSheetAuditForDashboard,
+  isTransientLeadSheetAuditFailure,
   recordLeadSheetAuditFailure,
   type LeadAuditCaptureResult,
 } from "@/lib/marketing/leadSheetAudit";
@@ -410,7 +412,18 @@ async function collectLeadFunnelMetrics(
   });
   options.trace.phase = "audit";
   const timestamp = new Date().toISOString();
-  const audit = existingAudit ?? await captureAudit();
+  let audit = existingAudit;
+  if (!audit) {
+    try {
+      audit = await captureAudit();
+    } catch (error) {
+      if (!normalizedLiveTable.arrivalOutcomeAuthority || !isTransientLeadSheetAuditFailure(error)) throw error;
+      console.warn("lead_sheet_row_archive_deferred", { sourceId: source.id });
+      audit = await deferLeadSheetAuditForDashboard({
+        dataSourceId: source.id, actorIdentifier: options.actorIdentifier, startedAt: options.startedAt,
+      });
+    }
+  }
   const dailyMetrics = parsed.dailyMetrics.map((aggregate) => {
     const metric = emptyMetric({
       brandId: aggregate.brandId,
@@ -581,8 +594,6 @@ export async function syncMarketingDataSource(
   const trace: SyncTrace = { phase: "configuration", readAttempts: [] };
   let audit: LeadAuditCaptureResult | null = null;
   let auditSnapshotAttempted = false;
-  let sourceCompletionAt: string | null = null;
-  let sourceCompletionStatus: string | null = null;
   const staleBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   const { data: claimedSource, error: claimError } = await supabase
     .from("marketing_data_sources")
@@ -682,7 +693,15 @@ export async function syncMarketingDataSource(
     }
 
     const completedAt = new Date().toISOString();
-    const sourceStatus = "connected";
+    const pendingBookingRows = diagnostics?.bookingRegistrationPendingRows ?? 0;
+    const sourceStatus = pendingBookingRows > 0 || audit?.status === "failed" ? "warning" : "connected";
+    if (dashboardGroups && audit) {
+      trace.phase = "snapshot_publication";
+      await publishLeadDashboardSnapshot({
+        dataSourceId: source.id, runId: audit.runId, configuration, brands,
+        startedAt, completedAt, capturedAt, completedThroughDate: throughDate, parsed: dashboardGroups,
+      });
+    }
     trace.phase = "source_completion";
     const { data: updatedSource, error: sourceUpdateError } = await supabase
       .from("marketing_data_sources")
@@ -697,15 +716,6 @@ export async function syncMarketingDataSource(
       .eq("status", "syncing").eq("last_sync_at", startedAt)
       .select("id").single();
     if (sourceUpdateError || !updatedSource) throw sourceUpdateError || new Error("同步鎖已更新，請核對最新同步狀態。");
-    sourceCompletionAt = completedAt;
-    sourceCompletionStatus = sourceStatus;
-    if (dashboardGroups && audit) {
-      trace.phase = "snapshot_publication";
-      await publishLeadDashboardSnapshot({
-        dataSourceId: source.id, runId: audit.runId, configuration, brands,
-        completedAt, capturedAt, parsed: dashboardGroups,
-      });
-    }
 
     // A completion-log transport failure must not turn an already published,
     // validated snapshot into an apparent failed refresh.
@@ -742,6 +752,7 @@ export async function syncMarketingDataSource(
       auditRunId: audit?.runId ?? null,
       auditStatus: audit?.status ?? null,
       auditOpenAlerts: audit?.openAlerts ?? 0,
+      ...(pendingBookingRows > 0 ? { bookingRegistration: { total: pendingBookingRows, locations: [] } } : {}),
       message:
         dataset === "lead_funnel"
           ? `同步完成，共更新 ${metrics.length} 個每日指標及 ${treatmentMetrics.length} 個療程成效組合。`
@@ -771,8 +782,8 @@ export async function syncMarketingDataSource(
         updated_at: failedAt,
       })
       .eq("id", source.id)
-      .eq("status", sourceCompletionStatus ?? "syncing")
-      .eq("last_sync_at", sourceCompletionAt ?? startedAt);
+      .eq("status", "syncing")
+      .eq("last_sync_at", startedAt);
     return {
       ok: false,
       sourceId: source.id,

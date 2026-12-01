@@ -22,7 +22,12 @@ type SnapshotContext = {
   configuration: Record<string, unknown>;
   brands: SheetBrandReference[];
 };
-export type PublishedLeadDashboardSnapshot = ParsedLeadSheetGroups & { loadedAt: string };
+export type PublishedLeadDashboardSnapshot = ParsedLeadSheetGroups & {
+  loadedAt: string;
+  capturedAt: string;
+  completedThroughDate?: string;
+  rowAuditDeferred: boolean;
+};
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -65,6 +70,10 @@ export function validateLeadDashboardSavedGroups(value: unknown, brands: SheetBr
   for (const key of ["sourceRows", "acceptedRows", "unknownBrandRows", "invalidCreatedDateRows", "invalidShowDateRows", "invalidAppointmentDateRows", "uncategorizedTreatmentRows"]) {
     if (!Number.isSafeInteger(diagnostics[key]) || Number(diagnostics[key]) < 0) throw unavailable();
   }
+  if (diagnostics.bookingRegistrationPendingRows !== undefined &&
+      (!Number.isSafeInteger(diagnostics.bookingRegistrationPendingRows) ||
+        Number(diagnostics.bookingRegistrationPendingRows) < 0 ||
+        Number(diagnostics.bookingRegistrationPendingRows) > Number(diagnostics.acceptedRows))) throw unavailable();
   if (Number(diagnostics.sourceRows) > MAX_ROWS || Number(diagnostics.acceptedRows) > Number(diagnostics.sourceRows)) throw unavailable();
   const brandIds = new Set(brands.map((brand) => brand.id));
   const keys = new Set<string>();
@@ -130,18 +139,38 @@ export function validateLeadDashboardSavedGroups(value: unknown, brands: SheetBr
   if (rowCount !== diagnostics.acceptedRows) throw unavailable();
 }
 
-export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext): Promise<PublishedLeadDashboardSnapshot> {
+export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext & {
+  lastSuccessAt?: string | null;
+}): Promise<PublishedLeadDashboardSnapshot> {
   const supabase = createSupabaseAdminClient();
-  const { data: run, error } = await supabase.from("lead_sheet_audit_runs")
-    .select("id,summary_json")
+  let lastSuccess = input.lastSuccessAt;
+  if (lastSuccess === undefined) {
+    const { data: source, error } = await supabase.from("marketing_data_sources")
+      .select("last_success_at").eq("id", input.dataSourceId).single();
+    if (error || !source) throw unavailable();
+    lastSuccess = source.last_success_at as string | null;
+  }
+  const completion = "summary_json->leadDashboardSnapshot->>sourceCompletedAt";
+  let query = supabase.from("lead_sheet_audit_runs")
+    .select("id,status,summary_json")
     .eq("data_source_id", input.dataSourceId)
-    .in("status", ["baseline", "completed"])
-    .not("summary_json->leadDashboardSnapshot", "is", null)
+    .in("status", ["baseline", "completed", "failed"])
+    .not("summary_json->leadDashboardSnapshot", "is", null);
+  // New envelopes are staged while the source is locked. Release marks both
+  // the completed facts and the staged envelope as visible. Legacy envelopes
+  // had no watermark and were published only after the old source update.
+  query = timestamp(lastSuccess)
+    ? query.or(`${completion}.is.null,${completion}.lte.${new Date(lastSuccess).toISOString()}`)
+    : query.is(completion, null);
+  const { data: run, error } = await query
     .order("completed_at", { ascending: false }).order("id", { ascending: false })
     .limit(1).maybeSingle();
   if (error || !run) throw unavailable();
   try {
-    const envelope = record(record(run.summary_json)?.leadDashboardSnapshot);
+    const summary = record(run.summary_json);
+    const rowAuditDeferred = run.status === "failed";
+    if (rowAuditDeferred && summary?.dashboardPublicationOnly !== true) throw unavailable();
+    const envelope = record(summary?.leadDashboardSnapshot);
     if (envelope?.version !== LEAD_DASHBOARD_SNAPSHOT_VERSION || !timestamp(envelope.publishedAt) ||
         !["keyVersion", "ciphertext", "iv", "authTag"].every((key) => typeof envelope[key] === "string") ||
         String(envelope.ciphertext).length > Math.ceil(MAX_SNAPSHOT_BYTES * 4 / 3) + 4) throw unavailable();
@@ -149,6 +178,11 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext)
     const payload = record(JSON.parse(plaintext));
     if (payload?.version !== LEAD_DASHBOARD_SNAPSHOT_VERSION || payload.fingerprint !== leadDashboardSnapshotFingerprint(input) ||
         payload.publishedAt !== envelope.publishedAt || !timestamp(payload.capturedAt)) throw unavailable();
+    if (payload.sourceCompletedAt !== envelope.sourceCompletedAt ||
+        payload.sourceCompletedAt !== undefined &&
+          (!timestamp(payload.sourceCompletedAt) || !timestamp(lastSuccess) || Date.parse(payload.sourceCompletedAt) > Date.parse(lastSuccess)) ||
+        payload.completedThroughDate !== undefined &&
+          (typeof payload.completedThroughDate !== "string" || !isoDate(payload.completedThroughDate))) throw unavailable();
     validateLeadDashboardSavedGroups(payload.parsed, input.brands);
     const parsed = payload.parsed;
     // A producer release omitted the top-level marker but retained the verified
@@ -158,44 +192,52 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext)
       parsed.groups.length > 0 && parsed.groups.every(group => group.appointmentStatus !== undefined);
     return { ...parsed,
       ...(recoverStatusProjection ? { appointmentStatusProjection: "current-appointment-v1" as const } : {}),
-      loadedAt: envelope.publishedAt };
+      loadedAt: envelope.publishedAt,
+      capturedAt: payload.capturedAt,
+      ...(typeof payload.completedThroughDate === "string" ? { completedThroughDate: payload.completedThroughDate } : {}),
+      rowAuditDeferred };
   } catch {
     throw unavailable();
   }
 }
 
-// Called only after all derived facts succeed. Updating one accepted audit run
-// publishes an entire encrypted payload atomically; a failed refresh never
-// overwrites or deletes the previous good run. Legacy audit-only runs are ignored.
+// Stage a complete encrypted payload after all derived facts succeed, before
+// releasing the source lock. Its watermark becomes visible on source completion.
 export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
   runId: string;
+  startedAt: string;
   completedAt: string;
   capturedAt: string;
+  completedThroughDate: string;
   parsed: ParsedLeadSheetGroups;
 }): Promise<void> {
   validateLeadDashboardSavedGroups(input.parsed, input.brands);
-  if (!timestamp(input.capturedAt) || !timestamp(input.completedAt)) throw unavailable();
+  if (!timestamp(input.capturedAt) || !timestamp(input.completedAt) || !timestamp(input.startedAt) ||
+      !isoDate(input.completedThroughDate) || Date.parse(input.completedAt) < Date.parse(input.startedAt)) throw unavailable();
   const supabase = createSupabaseAdminClient();
   const { data: source, error: sourceError } = await supabase.from("marketing_data_sources")
-    .select("id,configuration,status,last_sync_at,last_success_at").eq("id", input.dataSourceId).single();
-  if (sourceError || !source || !["connected", "warning"].includes(source.status) ||
-      !timestamp(source.last_sync_at) || Date.parse(source.last_sync_at) !== Date.parse(input.completedAt) ||
-      !timestamp(source.last_success_at) || Date.parse(source.last_success_at) !== Date.parse(input.completedAt) ||
+    .select("id,configuration,status,last_sync_at").eq("id", input.dataSourceId).single();
+  if (sourceError || !source || source.status !== "syncing" ||
+      !timestamp(source.last_sync_at) || Date.parse(source.last_sync_at) !== Date.parse(input.startedAt) ||
       leadDashboardSnapshotFingerprint({ ...input, configuration: source.configuration }) !== leadDashboardSnapshotFingerprint(input)) throw unavailable();
   const { data: run, error } = await supabase.from("lead_sheet_audit_runs")
-    .select("id,summary_json").eq("id", input.runId).eq("data_source_id", input.dataSourceId)
-    .in("status", ["baseline", "completed"]).single();
-  if (error || !run || !record(run.summary_json) || record(run.summary_json)?.leadDashboardSnapshot) throw unavailable();
+    .select("id,status,started_at,summary_json").eq("id", input.runId).eq("data_source_id", input.dataSourceId)
+    .in("status", ["baseline", "completed", "failed"]).single();
+  const summary = record(run?.summary_json);
+  if (error || !run || !summary || summary.leadDashboardSnapshot || !timestamp(run.started_at) ||
+      Date.parse(run.started_at) !== Date.parse(input.startedAt) ||
+      (run.status === "failed" && summary.dashboardPublicationOnly !== true)) throw unavailable();
   const publishedAt = new Date().toISOString();
   const plaintext = JSON.stringify({ version: LEAD_DASHBOARD_SNAPSHOT_VERSION,
-    fingerprint: leadDashboardSnapshotFingerprint(input), capturedAt: input.capturedAt, publishedAt, parsed: input.parsed });
+    fingerprint: leadDashboardSnapshotFingerprint(input), capturedAt: input.capturedAt, publishedAt,
+    sourceCompletedAt: input.completedAt, completedThroughDate: input.completedThroughDate, parsed: input.parsed });
   if (Buffer.byteLength(plaintext, "utf8") > MAX_SNAPSHOT_BYTES) throw unavailable();
-  const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt,
+  const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt, sourceCompletedAt: input.completedAt,
     ...encryptLeadDashboardPayload(plaintext, aad(input.dataSourceId, input.runId)) };
   const { data: published, error: publishError } = await supabase.from("lead_sheet_audit_runs")
-    .update({ summary_json: { ...run.summary_json, leadDashboardSnapshot: envelope } })
+    .update({ summary_json: { ...summary, leadDashboardSnapshot: envelope } })
     .eq("id", input.runId).eq("data_source_id", input.dataSourceId)
-    .in("status", ["baseline", "completed"])
+    .eq("status", run.status)
     .is("summary_json->leadDashboardSnapshot", null).select("id").single();
   if (publishError || !published) throw unavailable();
 }

@@ -5,6 +5,7 @@ import type {
 } from "@/lib/reports/types";
 import { arrivalRevenueDisplayRows } from "@/lib/reports/arrivalRevenue";
 import { selectedKolPerformance, selectedMainPerformance } from "@/lib/reports/kolPerformance";
+import { reportLeadDataNotice } from "@/lib/reports/presentationUtils";
 
 function integer(value: number) {
   return Math.round(value).toLocaleString("zh-HK");
@@ -82,6 +83,7 @@ function breakdownLines(title: string, rows: ReportBreakdownRow[]) {
 }
 
 export function renderReportText(snapshot: ReportSnapshot) {
+  const notice = reportLeadDataNotice(snapshot);
   const lines: string[] = [
     `# ${snapshot.title}`,
     "",
@@ -90,9 +92,12 @@ export function renderReportText(snapshot: ReportSnapshot) {
     `品牌範圍：${snapshot.selection.brandLabel}`,
     `Account 範圍：${snapshot.selection.accountLabels?.join("、") || "全部 Account"}`,
     `生成時間：${snapshot.generatedAt}`,
+    ...(notice ? [notice] : []),
     "",
     "## Dashboard 摘要",
-    ...metricLines(snapshot.current.totals),
+    ...(snapshot.dataQuality.leadDataStatus === "unavailable"
+      ? [`已入帳廣告費：${money(snapshot.current.totals.spend)}`]
+      : metricLines(snapshot.current.totals)),
   ];
 
   if (snapshot.comparison) {

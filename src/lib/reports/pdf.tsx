@@ -23,6 +23,7 @@ import {
   deltaLabel,
   money,
   percentage,
+  reportLeadDataNotice,
   reportTheme,
   shortDate,
   type ReportTheme,
@@ -283,6 +284,23 @@ function chunks<T>(rows: T[], size: number) {
 
 function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
   const theme = reportTheme(snapshot);
+  const leadNotice = reportLeadDataNotice(snapshot);
+  if (snapshot.dataQuality.leadDataStatus === "unavailable") {
+    return (
+      <Document title={snapshot.title} author="Marketing OS">
+        <ReportPage snapshot={snapshot} theme={theme} kicker="DATA AVAILABILITY" title={snapshot.title} subtitle={snapshot.current.label}>
+          <Text style={[styles.sectionTitle, { color: theme.warning }]}>{leadNotice}</Text>
+          <View style={styles.cardRow}>
+            <MetricCard label="已入帳廣告費" value={money(snapshot.current.totals.spend)} note="Daily Spend Ledger" theme={theme} />
+          </View>
+          <View style={{ gap: 12, marginTop: 18 }}>
+            {snapshot.spendMix.filter(row => row.amount > 0).map(row => <Text key={row.key}>{row.label} · {money(row.amount)}</Text>)}
+            {snapshot.dataQuality.warnings.map(warning => <Text key={warning}>{warning}</Text>)}
+          </View>
+        </ReportPage>
+      </Document>
+    );
+  }
   const previous = snapshot.comparison?.totals ?? null;
   const metricCards = [
     ["廣告費", money(snapshot.current.totals.spend), "Daily Spend Ledger"],
@@ -308,6 +326,7 @@ function ReportPdfDocument({ snapshot }: { snapshot: ReportSnapshot }) {
           <Image src={reportLogo(snapshot)} style={{ width: snapshot.selection.brands[0]?.logoKey === "ineffable" ? 190 : 155, height: snapshot.selection.brands[0]?.logoKey === "ineffable" ? 112 : 80, objectFit: "contain", objectPosition: "left", marginTop: 38 }} />
           <Text style={{ fontSize: 36, fontWeight: 700, lineHeight: 1.15, marginTop: 30, maxWidth: 710 }}>{snapshot.title}</Text>
           <Text style={{ fontSize: 15, marginTop: 16, color: theme.coverLight ? theme.muted : "#EFDCE5" }}>{snapshot.current.startDate} — {snapshot.current.endDate}</Text>
+          {leadNotice && <Text style={{ fontSize: 11, marginTop: 10, color: theme.coverLight ? theme.muted : "#EFDCE5" }}>{leadNotice}</Text>}
           <View style={{ display: "flex", flexDirection: "row", gap: 10, marginTop: 32 }}>
             <View style={{ paddingVertical: 8, paddingHorizontal: 13, borderRadius: 20, backgroundColor: theme.coverLight ? theme.accentSoft : theme.darkSoft }}>
               <Text style={{ fontSize: 8, fontWeight: 700 }}>{snapshot.selection.brandLabel}</Text>
