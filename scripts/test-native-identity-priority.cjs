@@ -124,7 +124,7 @@ function timerFixture(options = {}) {
   f.box.oa3AdmitMaintenance_ = () => null;
   f.box.oa2RegisterImportedLeadIds_ = () => 0;
   f.box.oa2ProcessAccount_ = () => { counts.process++; if (options.processError) throw Error('Synthetic account failure'); return { newQueue: 0, changes: 0 }; };
-  f.box.oa2TryRefreshQueueCs_ = () => { counts.display++; if (options.displayError) throw Error('Synthetic post-commit display failure'); return {}; };
+  f.box.oa2TryRefreshQueueCs_ = () => { counts.display++; throw Error('Timer must not refresh CS display fields'); };
   return { ...f, counts };
 }
 for (const mode of ['staff', 'busy']) test(`timer ${mode} admission performs no source work or cursor movement`, () => {
@@ -558,12 +558,12 @@ test('a selected Account failure advances only its maintenance cursor after prio
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '1'); assert.equal(f.counts.release, 1);
   if (error) assert.match(error.message, /Synthetic account failure/);
 });
-test('a post-commit CS display failure cannot pin the timer cursor to one Account', () => {
-  const f = timerFixture({ cursor: 3, displayError: true }); let error;
-  try { f.box.omniArrivalV2Timer(); } catch (caught) { error = caught; }
-  assert.equal(f.counts.priority, 1); assert.equal(f.counts.process, 1); assert.equal(f.counts.display, 1);
+test('timer runs Account reconciliation and advances without refreshing CS display fields', () => {
+  const f = timerFixture({ cursor: 3 });
+  const result = f.box.omniArrivalV2Timer();
+  assert.equal(result.changes, 0);
+  assert.equal(f.counts.priority, 1); assert.equal(f.counts.process, 1); assert.equal(f.counts.display, 0);
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '4'); assert.equal(f.counts.release, 1);
-  if (error) assert.match(error.message, /post-commit display failure/);
 });
 test('the real timer commits one GOS identity batch without also running malformed Main maintenance', () => {
   const f = nativeFixture({ badMain: true }); let released = 0;

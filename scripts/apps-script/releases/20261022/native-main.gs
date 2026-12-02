@@ -1741,7 +1741,7 @@ function oa2ProcessAccount_(ss,sheet,mode,edit,dryRun,trace,policy) {
       result.remainingQueueOps=receipt.remainingQueueOps;result.appliedQueueOps=receipt.appliedQueueOps;result.newQueue=receipt.newQueue;
     }else if(prepareOnly||bounded)throw new Error('Account receipt was not verified.');
   }
-  if(!dryRun&&!prepareOnly&&typeof oa3AfterSync_==='function')oa3AfterSync_(ss);try{console.log(JSON.stringify({handler:'omni_arrival_reconciliation',dryRun,staged:prepareOnly,deferredReason:manual&&manual.reviewRows.size?'source_state_needs_review':deferredQueueConflicts?'queue_input_needs_review':'',deferredQueueConflicts,deferredSourceRecords:snap.deferredRows.size}));}catch(ignored){}return result;
+  try{console.log(JSON.stringify({handler:'omni_arrival_reconciliation',dryRun,staged:prepareOnly,deferredReason:manual&&manual.reviewRows.size?'source_state_needs_review':deferredQueueConflicts?'queue_input_needs_review':'',deferredQueueConflicts,deferredSourceRecords:snap.deferredRows.size}));}catch(ignored){}return result;
 }
 function verifyOmniArrivalV2() {
   const ss=oa2Spreadsheet_(),issues=[],details={};
@@ -1855,13 +1855,12 @@ function omniArrivalV2Timer() {
     }
     if(identity.review&&identity.attemptedAccountIndex===i){props.setProperty(OA2.CURSOR,String((i+1)%OMNI_ACCOUNT_TABS.length));return {identity,review:true,identityOnly:true,deferredAccountReconciliation:true};}
     if(typeof oa3AdmitMaintenance_==='function'){const maintenance=oa3AdmitMaintenance_(ss);if(maintenance)return Object.assign({},maintenance,{identity});}
-    // Once this Account starts, a failed post-commit projection must not starve
-    // the remaining Accounts. Its durable journal is retried on the next cycle.
+    // Advance even when reconciliation fails so other Accounts can run.
+    // The durable journal is retried on the next cycle.
     let failed;
     try {
       const result=oa2ProcessAccount_(ss,ss.getSheetByName(OMNI_ACCOUNT_TABS[i]),'scan',null,false);
-      const csProjection=oa2TryRefreshQueueCs_(ss,{documentLock:lock,accountNames:[OMNI_ACCOUNT_TABS[i]],includeHistory:i===0});
-      return Object.assign({},result,{csProjection,identity});
+      return Object.assign({},result,{identity});
     }catch(error){failed=error;throw error;}
     finally{try{props.setProperty(OA2.CURSOR,String((i+1)%OMNI_ACCOUNT_TABS.length));}catch(cursorError){if(!failed)throw cursorError;console.log(JSON.stringify({handler:'arrival_account_cursor',advanced:false}));}}
   }finally{lock.releaseLock();}

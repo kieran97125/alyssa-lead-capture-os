@@ -138,12 +138,6 @@ function oa3SortArrival_(sh,options) {
   return {sorted:Object.keys(before).length};
 }
 var OA3_MANUAL_RUN_ACTIVE=false;
-function oa3AfterSync_(ss) {
-  if(OA3_MANUAL_RUN_ACTIVE)return;
-  const props=PropertiesService.getDocumentProperties(),workflow=props.getProperty('ARRIVAL_WORKFLOW_V3_ENABLED')==='1',display=props.getProperty('ARRIVAL_DISPLAY_V3_ENABLED')==='1';
-  if(workflow||display)oa3RefreshDisplay_(ss,false);
-  if(workflow)oa3SortArrival_(ss.getSheetByName(OA2.ARRIVAL));
-}
 function enableArrivalDisplayProjection20261013() {
   const headers=oa2Header_(oa2Spreadsheet_().getSheetByName(OA2.ARRIVAL),OA2.HEADER_ROW);
   if(headers[0]!=='品牌'||headers[1]!=='電話')throw new Error('Arrival display columns are not installed.');
@@ -912,9 +906,9 @@ function oa3InstallDisplay_(ss) {
       sh.getRange(OA2.FIRST_ROW,2,sh.getMaxRows()-OA2.FIRST_ROW+1,1).setNumberFormat('@');sh.setColumnWidth(1,175);sh.setColumnWidth(2,150);sh.hideColumns(3);
       sh.getRange(OA2.HEADER_ROW,4,1,1).copyTo(sh.getRange(OA2.HEADER_ROW,1,1,2),SpreadsheetApp.CopyPasteType.PASTE_FORMAT,false);
     }else if(headers[0]!=='品牌'||headers[1]!=='電話')throw new Error('Arrival display headers are ambiguous.');
-    oa2QueueLayout_(sh,false);const result=oa3RefreshDisplay_(ss,true),sort=oa3SortArrival_(sh);
+    oa2QueueLayout_(sh,false);const result=oa3RefreshDisplay_(ss,true);
     PropertiesService.getDocumentProperties().setProperty('ARRIVAL_WORKFLOW_V3_ENABLED','1');
-    console.log(JSON.stringify({installed:true,display:result,sort}));return {installed:true,display:result,sort};
+    console.log(JSON.stringify({installed:true,display:result}));return {installed:true,display:result};
  }
 function installArrivalDisplayColumns20261013() {
   const lock=LockService.getDocumentLock();if(!lock.tryLock(30000))throw new Error('同步中，請稍後再試。');
