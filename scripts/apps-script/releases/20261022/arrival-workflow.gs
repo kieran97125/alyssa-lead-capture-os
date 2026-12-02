@@ -908,7 +908,8 @@ function oa3InstallDisplay_(ss) {
     }else if(headers[0]!=='品牌'||headers[1]!=='電話')throw new Error('Arrival display headers are ambiguous.');
     oa2QueueLayout_(sh,false);const result=oa3RefreshDisplay_(ss,true);
     PropertiesService.getDocumentProperties().setProperty('ARRIVAL_WORKFLOW_V3_ENABLED','1');
-    console.log(JSON.stringify({installed:true,display:result}));return {installed:true,display:result};
+    const receipt={installed:true,display:result,sort:{sorted:0}};
+    console.log(JSON.stringify(receipt));return receipt;
  }
 function installArrivalDisplayColumns20261013() {
   const lock=LockService.getDocumentLock();if(!lock.tryLock(30000))throw new Error('同步中，請稍後再試。');

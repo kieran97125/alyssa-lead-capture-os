@@ -124,7 +124,11 @@ function timerFixture(options = {}) {
   f.box.oa3AdmitMaintenance_ = () => null;
   f.box.oa2RegisterImportedLeadIds_ = () => 0;
   f.box.oa2ProcessAccount_ = () => { counts.process++; if (options.processError) throw Error('Synthetic account failure'); return { newQueue: 0, changes: 0 }; };
-  f.box.oa2TryRefreshQueueCs_ = () => { counts.display++; throw Error('Timer must not refresh CS display fields'); };
+  f.box.oa2TryRefreshQueueCs_ = () => {
+    counts.display++;
+    if (!options.allowDisplay) throw Error('Scheduled timer must not refresh CS display fields');
+    return { ok: true, changed: 1 };
+  };
   return { ...f, counts };
 }
 for (const mode of ['staff', 'busy']) test(`timer ${mode} admission performs no source work or cursor movement`, () => {
@@ -560,10 +564,16 @@ test('a selected Account failure advances only its maintenance cursor after prio
 });
 test('timer runs Account reconciliation and advances without refreshing CS display fields', () => {
   const f = timerFixture({ cursor: 3 });
-  const result = f.box.omniArrivalV2Timer();
+  const result = f.box.omniArrivalV2Timer({ triggerUid: 'scheduled' });
   assert.equal(result.changes, 0);
   assert.equal(f.counts.priority, 1); assert.equal(f.counts.process, 1); assert.equal(f.counts.display, 0);
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '4'); assert.equal(f.counts.release, 1);
+});
+test('explicit maintenance can refresh CS display fields during Account reconciliation', () => {
+  const f = timerFixture({ allowDisplay: true });
+  const result = f.box.omniArrivalV2Timer({ refreshCsDisplay: true });
+  assert.equal(f.counts.display, 1);
+  assert.deepEqual(result.csProjection, { ok: true, changed: 1 });
 });
 test('the real timer commits one GOS identity batch without also running malformed Main maintenance', () => {
   const f = nativeFixture({ badMain: true }); let released = 0;

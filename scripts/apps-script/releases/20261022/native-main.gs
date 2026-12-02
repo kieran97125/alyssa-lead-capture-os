@@ -1832,7 +1832,7 @@ function pauseOmniArrivalTimerForRecovery20261116() {
 function resumeOmniArrivalTimerAfterRecovery20261116() {
   PropertiesService.getScriptProperties().deleteProperty('OMNI_ARRIVAL_TIMER_MAINTENANCE_UNTIL');const result={paused:false};console.log(JSON.stringify(result));return result;
 }
-function omniArrivalV2Timer() {
+function omniArrivalV2Timer(options) {
   if(!oa2Enabled_())return{enabled:false};if(omniArrivalTimerMaintenanceActive_())return{paused:true,reason:'maintenance_pause'};
   if(omniArrivalManualLeaseActive_())return{busy:true,reason:'manual_priority'};
   if(omniStaffPriorityActive_())return omniStaffPriorityTimerSkip_();const lock=LockService.getDocumentLock();if(!lock.tryLock(1000))return{busy:true};try{
@@ -1860,6 +1860,10 @@ function omniArrivalV2Timer() {
     let failed;
     try {
       const result=oa2ProcessAccount_(ss,ss.getSheetByName(OMNI_ACCOUNT_TABS[i]),'scan',null,false);
+      if(options&&options.refreshCsDisplay===true){
+        const csProjection=oa2TryRefreshQueueCs_(ss,{documentLock:lock,accountNames:[OMNI_ACCOUNT_TABS[i]],includeHistory:i===0});
+        return Object.assign({},result,{csProjection,identity});
+      }
       return Object.assign({},result,{identity});
     }catch(error){failed=error;throw error;}
     finally{try{props.setProperty(OA2.CURSOR,String((i+1)%OMNI_ACCOUNT_TABS.length));}catch(cursorError){if(!failed)throw cursorError;console.log(JSON.stringify({handler:'arrival_account_cursor',advanced:false}));}}
@@ -2787,7 +2791,7 @@ function catchUpOmniArrivalV2() {
     const remaining=budgetMs-(Date.now()-started),reserve=Math.max(30000,Math.ceil(lastDurationMs*1.5));
     if(remaining<reserve){stopReason='time_budget';break;}
     const stepStarted=Date.now();let result;
-    try{result=omniArrivalV2Timer();}
+    try{result=omniArrivalV2Timer({refreshCsDisplay:true});}
     catch(error){log(summary('account_failure'));throw error;}
     if(result&&result.busy){stopReason='busy';break;}
     if(result&&result.paused===true&&result.reason==='maintenance_pause'){stopReason='maintenance_pause';break;}
