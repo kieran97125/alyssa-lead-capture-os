@@ -99,8 +99,6 @@ function onOpen() {
     .addItem('搜尋電話移到底部', 'searchOmniPhoneToBottom')
     .addItem('新建另一次預約（保留歷史）', 'createAnotherOmniAppointmentV2')
     .addItem('到店流程檢查（唯讀）', 'showOmniArrivalCheck')
-    .addItem('將選取預約加入到店紀錄', 'addSelectedBookedArrivals')
-    .addItem('手動同步已預約', 'syncAllBookedArrivals')
     .addToUi();
 }
 

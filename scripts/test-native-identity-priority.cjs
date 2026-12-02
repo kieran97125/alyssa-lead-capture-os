@@ -7,6 +7,19 @@ function test(name, run) {
   try { run(); tests.push(name); }
   catch (error) { failures.push({ name, error: error.stack }); }
 }
+test('CS menu exposes no appointment handoff or arrival sync commands', () => {
+  const { box } = loadRelease();
+  const handlers = [];
+  let menuAdded = false;
+  const menu = {
+    addItem: (_label, handler) => { handlers.push(handler); return menu; },
+    addToUi: () => { menuAdded = true; }
+  };
+  box.SpreadsheetApp = { getUi: () => ({ createMenu: () => menu }) };
+  box.onOpen();
+  assert.equal(menuAdded, true);
+  assert.deepEqual(handlers, ['searchOmniPhoneToBottom', 'createAnotherOmniAppointmentV2', 'showOmniArrivalCheck']);
+});
 function record(values = {}) {
   return { row: 2, meaningful: true, account: 'GOS Beauty', phone: '10000001',
     customerKey: 'GOS Beauty|p:10000001', name: 'Synthetic', brand: 'GOS Beauty',

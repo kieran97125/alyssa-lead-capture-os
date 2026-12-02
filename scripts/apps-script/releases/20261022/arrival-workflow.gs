@@ -961,7 +961,7 @@ function installArrivalSyncButton20261013() {
     image.getScript() === 'syncAllBookedArrivals');
   obsolete.forEach(image => image.remove());
   onOpen();
-  const result = {menu: 'CS 工具', item: '手動同步已預約', handler: 'syncAllBookedArrivals', removedFloatingButtons: obsolete.length};
+  const result = {menu: 'CS 工具', arrivalSyncItemInstalled: false, removedFloatingButtons: obsolete.length};
   console.log(JSON.stringify(result));
   return result;
 }
