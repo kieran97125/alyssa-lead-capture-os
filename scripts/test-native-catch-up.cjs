@@ -13,7 +13,8 @@ function fixture(responses, durations = []) {
   vm.runInContext(source, context, { filename });
   const accounts = Array.from(vm.runInContext('OMNI_ACCOUNT_TABS.slice()', context));
   let calls = 0;
-  context.omniArrivalV2Timer = () => {
+  context.omniArrivalV2Timer = options => {
+    assert.equal(options?.refreshCsDisplay, true);
     const index = calls++;
     now += durations[index] || 1;
     const next = responses[index];

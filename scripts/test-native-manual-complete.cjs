@@ -38,13 +38,12 @@ function fixture(){
   b.oa2ProcessAccount_=(spreadsheet,sheet,mode,edit,dryRun,trace,options)=>{
     assert.equal(spreadsheet,ss);assert.equal(mode,'scan');assert.equal(edit,null);assert.equal(dryRun,false);
     assert.equal(trace,undefined);assert.equal(options?.manualComplete,true);
-    assert.equal(b.OA3_MANUAL_RUN_ACTIVE,true,'A complete manual job must suppress per-Account global display/sort');
+    assert.equal(b.OA3_MANUAL_RUN_ACTIVE,true,'A complete manual job must keep reconciliation tracing active');
     assert.ok(checkpoint().attempt,'Account writer must have a persisted pre-step attempt marker');
     if(options.prepareOnly){calls.prepare.push(sheet.getName());if(control.prepareFailure)throw Error('PRIVATE_PREPARE_FAILURE');return{account:sheet.getName(),newQueue:1,changes:2,deferredQueueConflicts:0,deferredSourceRecords:0,errors:[],staged:true};}
     calls.account.push(sheet.getName());
     if(control.accountFailure)throw new Error('PRIVATE_CUSTOMER_10000001 Provider exception');
     if(control.resultFailure)return{account:sheet.getName(),errors:['PRIVATE_CUSTOMER_10000001 Bad identity']};
-    b.oa3AfterSync_(ss);
     return{account:sheet.getName(),newQueue:1,changes:2,deferredQueueConflicts:0,deferredSourceRecords:0,remainingQueueOps:0,errors:[]};
   };
   b.oa2TryRefreshQueueCs_=(spreadsheet,options)=>{assert.equal(spreadsheet,ss);assert.ok(checkpoint().attempt,'Projection writer must have a persisted pre-step attempt marker');assert.equal(options.accountNames.length,1);assert.ok(names.includes(options.accountNames[0]));assert.notEqual(options.initialRefresh,true);calls.cs.push(options);if(control.projectionFailure)return{ok:false,reason:'synthetic_projection_failure'};return{ok:true,refreshed:6,changed:0};};

@@ -138,12 +138,6 @@ function oa3SortArrival_(sh,options) {
   return {sorted:Object.keys(before).length};
 }
 var OA3_MANUAL_RUN_ACTIVE=false;
-function oa3AfterSync_(ss) {
-  if(OA3_MANUAL_RUN_ACTIVE)return;
-  const props=PropertiesService.getDocumentProperties(),workflow=props.getProperty('ARRIVAL_WORKFLOW_V3_ENABLED')==='1',display=props.getProperty('ARRIVAL_DISPLAY_V3_ENABLED')==='1';
-  if(workflow||display)oa3RefreshDisplay_(ss,false);
-  if(workflow)oa3SortArrival_(ss.getSheetByName(OA2.ARRIVAL));
-}
 function enableArrivalDisplayProjection20261013() {
   const headers=oa2Header_(oa2Spreadsheet_().getSheetByName(OA2.ARRIVAL),OA2.HEADER_ROW);
   if(headers[0]!=='品牌'||headers[1]!=='電話')throw new Error('Arrival display columns are not installed.');
@@ -411,7 +405,8 @@ function oa3CommitIdentityBookings_(ss,items,allSnaps,queue,ctx,options) {
     selected[a.id]=a;processed.push(item);
   });
   if(ctx.errors.length)throw new Error('Identity booking ownership requires review.');
-  const append=oa2PlanQueue_(Object.assign({},ctx,{appointments:selected}),queue);
+  const manualAppointmentIds=options&&options.addSelectedToArrival===true?new Set(Object.keys(selected)):undefined;
+  const append=oa2PlanQueue_(Object.assign({},ctx,{appointments:selected}),queue,manualAppointmentIds);
   if(append.some(op=>op.kind!=='append'))throw new Error('Identity priority cannot rewrite existing arrival inputs.');
   ops.push(...append);
   if(ctx.errors.length)throw new Error('Identity booking queue requires review.');
@@ -426,12 +421,13 @@ function oa3CommitIdentityBookings_(ss,items,allSnaps,queue,ctx,options) {
     oa3RefreshDisplay_(ss,false,{appointments:ctx.appointments,ids,sources:oa3ManualDisplaySources_(display,false),freshSources:()=>oa3ManualDisplaySources_(display,true)});
   }
   // Real source/registry/queue readback, not a success flag or an assumed UUID.
-  const retained=oa2ReadRegistry_(ss).appointments,currentQueue=oa2ReadQueue_(ss,false);
+  const retained=oa2ReadRegistry_(ss).appointments,currentQueue=oa2ReadQueue_(ss,false),appendedIds=new Set(added.map(op=>op.appt.id));
   processed.forEach(item=>{
     const s=item.snap,r=item.record,now=s.sheet.getRange(r.row,1,1,s.width).getValues()[0],a=retained[r.appointmentId];
     if(JSON.stringify(now.slice(0,s.meta-1))!==JSON.stringify(s.values[r.row-2].slice(0,s.meta-1))||oa2Text_(now[s.meta-1])!==r.leadId||oa2Text_(now[s.meta])!==r.appointmentId||!a||a.leadId!==r.leadId||a.account!==r.account||a.customerKey!==r.customerKey)throw new Error('Identity booking readback changed; preserving for review.');
     if(oa3ManualOpenAppointment_(a)){
       const matches=currentQueue.filter(q=>q.appointmentId===a.id);
+      if(!matches.length&&!byAppointment.has(a.id)&&!appendedIds.has(a.id))return;
       if(matches.length!==1||matches[0].entryId!==a.queueId||oa2Text_(matches[0].raw[23])!==a.leadId)throw new Error('Identity booking queue readback is incomplete; retry safely.');
     }
   });
@@ -910,9 +906,10 @@ function oa3InstallDisplay_(ss) {
       sh.getRange(OA2.FIRST_ROW,2,sh.getMaxRows()-OA2.FIRST_ROW+1,1).setNumberFormat('@');sh.setColumnWidth(1,175);sh.setColumnWidth(2,150);sh.hideColumns(3);
       sh.getRange(OA2.HEADER_ROW,4,1,1).copyTo(sh.getRange(OA2.HEADER_ROW,1,1,2),SpreadsheetApp.CopyPasteType.PASTE_FORMAT,false);
     }else if(headers[0]!=='品牌'||headers[1]!=='電話')throw new Error('Arrival display headers are ambiguous.');
-    oa2QueueLayout_(sh,false);const result=oa3RefreshDisplay_(ss,true),sort=oa3SortArrival_(sh);
+    oa2QueueLayout_(sh,false);const result=oa3RefreshDisplay_(ss,true);
     PropertiesService.getDocumentProperties().setProperty('ARRIVAL_WORKFLOW_V3_ENABLED','1');
-    console.log(JSON.stringify({installed:true,display:result,sort}));return {installed:true,display:result,sort};
+    const receipt={installed:true,display:result,sort:{sorted:0}};
+    console.log(JSON.stringify(receipt));return receipt;
  }
 function installArrivalDisplayColumns20261013() {
   const lock=LockService.getDocumentLock();if(!lock.tryLock(30000))throw new Error('同步中，請稍後再試。');
@@ -964,7 +961,7 @@ function installArrivalSyncButton20261013() {
     image.getScript() === 'syncAllBookedArrivals');
   obsolete.forEach(image => image.remove());
   onOpen();
-  const result = {menu: 'CS 工具', item: '手動同步已預約', handler: 'syncAllBookedArrivals', removedFloatingButtons: obsolete.length};
+  const result = {menu: 'CS 工具', arrivalSyncItemInstalled: false, removedFloatingButtons: obsolete.length};
   console.log(JSON.stringify(result));
   return result;
 }

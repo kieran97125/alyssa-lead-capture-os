@@ -7,6 +7,19 @@ function test(name, run) {
   try { run(); tests.push(name); }
   catch (error) { failures.push({ name, error: error.stack }); }
 }
+test('CS menu exposes no appointment handoff or arrival sync commands', () => {
+  const { box } = loadRelease();
+  const handlers = [];
+  let menuAdded = false;
+  const menu = {
+    addItem: (_label, handler) => { handlers.push(handler); return menu; },
+    addToUi: () => { menuAdded = true; }
+  };
+  box.SpreadsheetApp = { getUi: () => ({ createMenu: () => menu }) };
+  box.onOpen();
+  assert.equal(menuAdded, true);
+  assert.deepEqual(handlers, ['searchOmniPhoneToBottom', 'createAnotherOmniAppointmentV2', 'showOmniArrivalCheck']);
+});
 function record(values = {}) {
   return { row: 2, meaningful: true, account: 'GOS Beauty', phone: '10000001',
     customerKey: 'GOS Beauty|p:10000001', name: 'Synthetic', brand: 'GOS Beauty',
@@ -36,7 +49,7 @@ test('existing ID is retained and no replacement UUID is allocated', () => {
   const { result, allocations } = resolve(record({ leadId: 'lead_existing' }));
   assert.equal(result.action, 'existing'); assert.equal(result.leadId, 'lead_existing'); assert.equal(allocations, 0);
 });
-test('valid booked source can allocate an ID for governed registry/queue commit', () => {
+test('valid booked source can allocate an ID for governed registration', () => {
   const { result, allocations } = resolve(record({ status: '已預約', date: '2026-10-24', time: '14:00' }));
   assert.equal(result.action, 'create'); assert.equal(allocations, 1);
 });
@@ -124,7 +137,11 @@ function timerFixture(options = {}) {
   f.box.oa3AdmitMaintenance_ = () => null;
   f.box.oa2RegisterImportedLeadIds_ = () => 0;
   f.box.oa2ProcessAccount_ = () => { counts.process++; if (options.processError) throw Error('Synthetic account failure'); return { newQueue: 0, changes: 0 }; };
-  f.box.oa2TryRefreshQueueCs_ = () => { counts.display++; if (options.displayError) throw Error('Synthetic post-commit display failure'); return {}; };
+  f.box.oa2TryRefreshQueueCs_ = () => {
+    counts.display++;
+    if (!options.allowDisplay) throw Error('Scheduled timer must not refresh CS display fields');
+    return { ok: true, changed: 1 };
+  };
   return { ...f, counts };
 }
 for (const mode of ['staff', 'busy']) test(`timer ${mode} admission performs no source work or cursor movement`, () => {
@@ -175,9 +192,9 @@ function nativeFixture(options = {}) {
     cell: header => source.state.matrix[1][headers.indexOf(header)],
     writes: () => [...sheets.values()].flatMap(sh => sh.state.writes.map(w => ({ sheet: sh.state.name, ...w }))) };
 }
-test('identity priority bypasses one bad Main header and commits a GOS booking with registry/queue ownership', () => {
+test('identity priority bypasses one bad Main header and commits a GOS booking without automatically adding an arrival', () => {
   const f = nativeFixture({ badMain: true }), before = f.source.state.matrix[1].slice(0, 25), receipt = f.run();
-  assert.equal(receipt.accountFailures.length, 1); assert.equal(receipt.bookedAdded, 1);
+  assert.equal(receipt.accountFailures.length, 1); assert.equal(receipt.registered, 1); assert.equal(receipt.bookedAdded, 0);
   const lead = f.cell('Omni Lead ID'), pointer = f.cell('Appointment ID');
   assert.ok(lead); assert.ok(pointer); assert.deepEqual(f.source.state.matrix[1].slice(0, 25), before);
   const registry = f.box.oa2ReadRegistry_(f.ss).appointments[pointer];
@@ -185,18 +202,18 @@ test('identity priority bypasses one bad Main header and commits a GOS booking w
   assert.equal(registry.date, '2026-10-24'); assert.equal(registry.time, '14:00');
   assert.equal(registry.bookedAt, '', 'A deferred imported booking cannot invent its registration timestamp');
   const queue = f.box.oa2ReadQueue_(f.ss, false);
-  assert.equal(queue.length, 1); assert.equal(queue[0].appointmentId, pointer); assert.equal(queue[0].raw[23], lead);
-  assert.equal(queue[0].entryId, registry.queueId); assert.equal(queue[0].outcome, '待到店');
+  assert.equal(queue.length, 0); assert.equal(registry.queueId, '');
+  assert.equal(f.queue.state.writes.length, 0);
   assert.equal(f.sources.get('Alyssa Main').state.writes.length, 0);
 });
-test('a repeated identity-priority pass skips a complete booking without new UUID, writes or duplicate queue', () => {
+test('a repeated identity-priority pass skips a complete booking without new UUID, writes or queue creation', () => {
   const f = nativeFixture(); f.run(); const count = f.uuidCount(), writes = f.writes().length;
   const lead = f.cell('Omni Lead ID'), pointer = f.cell('Appointment ID'), registryBefore = clone(f.registry.state.matrix);
   const receipt = f.run();
   assert.equal(receipt.registered, 0); assert.equal(receipt.bookedAdded, 0);
   assert.equal(f.uuidCount(), count); assert.equal(f.writes().length, writes);
   assert.equal(f.cell('Omni Lead ID'), lead); assert.equal(f.cell('Appointment ID'), pointer);
-  assert.deepEqual(clone(f.registry.state.matrix), registryBefore); assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.deepEqual(clone(f.registry.state.matrix), registryBefore); assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
 });
 test('new identity booking preserves every existing completed arrival field including CS, notes and zero amounts', () => {
   const f = nativeFixture(), a = appointment({ id: 'appt_history', leadId: 'lead_history', queueId: 'queue_history',
@@ -212,9 +229,9 @@ test('new identity booking preserves every existing completed arrival field incl
     '來源': 'Historical AD', '試做價': 0, '開單金額': 1280, '總金額': '=SUM(AF8:AG8)' }));
   const before = clone(f.queue.state.matrix[7]), registryBefore = clone(f.registry.state.matrix[1]);
   const receipt = f.run();
-  assert.equal(receipt.bookedAdded, 1); assert.deepEqual(clone(f.queue.state.matrix[7]), before);
+  assert.equal(receipt.bookedAdded, 0); assert.deepEqual(clone(f.queue.state.matrix[7]), before);
   assert.deepEqual(clone(f.registry.state.matrix[1]), registryBefore);
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 2);
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
   assert.equal(f.queue.state.writes.filter(write => write.row === 8).length, 1, 'Only fixture setup may write completed row 8');
 });
 test('Advanced Sheets discovery batches all six Accounts once and keeps native writes/CAS authoritative', () => {
@@ -227,7 +244,7 @@ test('Advanced Sheets discovery batches all six Accounts once and keeps native w
     }) })) };
   } } } };
   const before = f.source.state.matrix[1].slice(0, 25), receipt = f.run();
-  assert.equal(receipt.bookedAdded, 1); assert.equal(receipt.accountFailures.length, 1);
+  assert.equal(receipt.registered, 1); assert.equal(receipt.bookedAdded, 0); assert.equal(receipt.accountFailures.length, 1);
   assert.equal(requests.length, 1); assert.deepEqual(clone(requests[0].options.ranges), f.accountNames().map(name => `'${name}'`));
   assert.equal(requests[0].options.valueRenderOption, 'FORMATTED_VALUE');
   assert.deepEqual(f.source.state.matrix[1].slice(0, 25), before); assert.ok(f.source.state.reads > 0);
@@ -281,7 +298,7 @@ for (const staffHint of [false, true]) test(`an ordinary CS remark edit commits 
   const lead = f.cell('Omni Lead ID'), pointer = f.cell('Appointment ID');
   assert.ok(lead); assert.ok(pointer); assert.deepEqual(f.source.state.matrix[1].slice(0, 25), before);
   assert.equal(f.box.oa2ReadRegistry_(f.ss).appointments[pointer].leadId, lead);
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
 });
 for (const header of ['跟進狀態', '預約日期', '預約時間']) test(`a genuine ${header} booking edit records observed registration time separately from the appointment day`, () => {
   const f = nativeFixture(), before = f.source.state.matrix[1].slice(0, 25);
@@ -295,6 +312,23 @@ for (const header of ['跟進狀態', '預約日期', '預約時間']) test(`a g
   assert.equal(f.cell('Booking Registered At').toISOString(), a.bookedAt);
   assert.equal(a.date, '2026-10-24'); assert.deepEqual(f.source.state.matrix[1].slice(0, 25), before);
   assert.equal(a.outcome, ''); assert.equal(a.state, 'active');
+});
+test('the installable Lead Sheet status edit registers an appointment without populating the first tab', () => {
+  const f = nativeFixture({ fields: { 'Omni Lead ID': 'lead_confirmed_by_staff' } });
+  const column = f.headers.indexOf('跟進狀態') + 1;
+  const range = f.source.getRange(2, column);
+  range.getSheet = () => f.source;
+  let released = 0;
+  f.box.LockService = { getDocumentLock: () => ({ ...f.lock, waitLock() {}, releaseLock: () => { released++; } }) };
+  f.box.oa2AbsorbWorkerQueueInputs_ = f.originals.absorb;
+  f.box.onOmniLeadInstallableEdit({ source: f.ss, range, oldValue: '待跟進', value: '已預約' });
+  const a = f.box.oa2ReadRegistry_(f.ss).appointments[f.cell('Appointment ID')];
+  assert.equal(a.leadId, 'lead_confirmed_by_staff');
+  assert.equal(a.provenance, 'observed_booking_edit');
+  assert.equal(a.date, '2026-10-24');
+  assert.ok(Number.isFinite(Date.parse(a.bookedAt)));
+  assert.equal(f.queue.state.writes.length, 0);
+  assert.equal(released, 1);
 });
 for (const state of ['canceled', 'completed']) test(`a genuine new Booked edit creates a successor while retaining the ${state} appointment history`, () => {
   const a = appointment({ state, outcome: state === 'completed' ? 'Show' : '' });
@@ -319,7 +353,7 @@ for (const state of ['canceled', 'completed']) test(`a genuine new Booked edit c
   assert.equal(next.state, 'active'); assert.equal(next.outcome, ''); assert.equal(next.provenance, 'observed_booking_edit');
   assert.ok(Number.isFinite(Date.parse(next.bookedAt))); assert.equal(Object.keys(all).length, 2);
   assert.deepEqual(clone(f.registry.state.matrix[1]), oldRegistry); assert.deepEqual(clone(f.queue.state.matrix[7]), oldQueue);
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 2);
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
 });
 for (const field of ['Booking Registered At', '到店結果', '到店結果更新時間']) test(`native priority preserves orphan ${field} and never writes an ID`, () => {
   const f = nativeFixture({ fields: { [field]: field === '到店結果' ? 'Show' : '2026-10-01T00:00:00Z' } });
@@ -336,7 +370,7 @@ test('native priority restores an exact registry owner and reuses the same Appoi
   }));
   const receipt = f.run();
   assert.equal(receipt.recovered, 1); assert.equal(f.cell('Omni Lead ID'), a.leadId);
-  assert.equal(f.cell('Appointment ID'), a.id); assert.equal(f.box.oa2ReadQueue_(f.ss, false)[0].appointmentId, a.id);
+  assert.equal(f.cell('Appointment ID'), a.id); assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
   assert.equal(Object.keys(f.box.oa2ReadRegistry_(f.ss).appointments).length, 1);
 });
 for (const state of ['completed', 'canceled', 'superseded', 'reschedule_requested']) {
@@ -418,10 +452,10 @@ test('an interrupted booked commit retains source intent and safely retries with
   assert.equal(intent.leadId, lead); assert.ok(pointer); assert.equal(f.queue.state.writes.length, 0);
   fail = false;
   const second = f.run();
-  assert.equal(second.bookedAdded, 1); assert.equal(f.cell('Omni Lead ID'), lead);
+  assert.equal(second.bookedAdded, 0); assert.equal(f.cell('Omni Lead ID'), lead);
   assert.equal(f.cell('Appointment ID'), pointer); assert.equal(f.cell('Pending Appointment Snapshot'), '');
-  assert.equal(f.uuidCount(), allocations, 'A durable retry must not allocate a new source or queue identity');
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.equal(f.uuidCount(), allocations, 'A durable retry must not allocate a new source identity');
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
   assert.equal(Object.keys(f.box.oa2ReadRegistry_(f.ss).appointments).length, 1);
   const before = f.writes().length; f.run(); assert.equal(f.writes().length, before);
 });
@@ -436,15 +470,15 @@ test('two Accounts with valid pending source intents and blank IDs recover acros
     '預約日期': main.date, '預約時間': 14 / 24, 'Pending Appointment Snapshot': JSON.stringify(anchor(main)),
   }));
   const first = f.run({ accountNames: ['Alyssa Main'], maxAccounts: 1 });
-  assert.equal(first.recovered, 1); assert.equal(first.bookedAdded, 1); assert.equal(first.accountFailures.length, 0);
+  assert.equal(first.recovered, 1); assert.equal(first.bookedAdded, 0); assert.equal(first.accountFailures.length, 0);
   assert.equal(first.processedAccounts.length, 1, 'One priority call must not process every candidate Account');
   const second = f.run({ accountNames: ['GOS Beauty'], maxAccounts: 1 });
-  assert.equal(second.recovered, 1); assert.equal(second.bookedAdded, 1); assert.equal(second.accountFailures.length, 0);
+  assert.equal(second.recovered, 1); assert.equal(second.bookedAdded, 0); assert.equal(second.accountFailures.length, 0);
   assert.equal(second.processedAccounts.length, 1);
   assert.equal(f.cell('Omni Lead ID'), gos.leadId);
   assert.equal(f.sources.get('Alyssa Main').state.matrix[1][f.headers.indexOf('Omni Lead ID')], main.leadId);
   const queue = f.box.oa2ReadQueue_(f.ss, false);
-  assert.equal(queue.length, 2); assert.equal(new Set(queue.map(q => q.appointmentId)).size, 2);
+  assert.equal(queue.length, 0); assert.equal(f.queue.state.writes.length, 0);
   assert.equal(Object.keys(f.box.oa2ReadRegistry_(f.ss).appointments).length, 2);
 });
 test('an invalid unrelated Account anchor remains for review without blocking a separately owned GOS booking', () => {
@@ -457,7 +491,7 @@ test('an invalid unrelated Account anchor remains for review without blocking a 
   const first = f.run({ accountNames: ['Alyssa Main'], maxAccounts: 1 });
   assert.ok(first.review > 0); assert.equal(first.bookedAdded, 0);
   const receipt = f.run({ accountNames: ['GOS Beauty'], maxAccounts: 1 });
-  assert.equal(receipt.bookedAdded, 1);
+  assert.equal(receipt.bookedAdded, 0);
   assert.ok(f.cell('Omni Lead ID')); assert.ok(f.cell('Appointment ID'));
   assert.deepEqual(f.sources.get('Alyssa Main').state.matrix, mainBefore);
   assert.equal(f.sources.get('Alyssa Main').state.writes.length, 1, 'Only fixture setup wrote the unrelated Account');
@@ -468,7 +502,7 @@ test('an unrelated malformed anchor on the same Account does not enter a scoped 
     '電話': '10000002', 'Pending Appointment Snapshot': '{invalid same-Account intent' }));
   const outside = clone(f.source.state.matrix[2]);
   const receipt = f.run({ accountNames: ['GOS Beauty'], firstRow: 2, lastRow: 2, maxAccounts: 1 });
-  assert.equal(receipt.bookedAdded, 1); assert.deepEqual(f.source.state.matrix[2], outside);
+  assert.equal(receipt.bookedAdded, 0); assert.deepEqual(f.source.state.matrix[2], outside);
   assert.equal(f.source.state.writes.filter(write => write.row === 3).length, 1, 'Only fixture setup may write outside row 3');
 });
 test('a valid outside recovery intent claiming the candidate appointment prevents identity reuse', () => {
@@ -491,7 +525,7 @@ test('an unrelated valid intent is retained and deferred rather than applied by 
     '電話': outside.phone, 'Pending Appointment Snapshot': JSON.stringify(anchor(outside)) }));
   const before = clone(f.sources.get('Alyssa Main').state.matrix);
   const receipt = f.run({ accountNames: ['GOS Beauty'], maxAccounts: 1 });
-  assert.equal(receipt.bookedAdded, 1); assert.deepEqual(f.sources.get('Alyssa Main').state.matrix, before);
+  assert.equal(receipt.bookedAdded, 0); assert.deepEqual(f.sources.get('Alyssa Main').state.matrix, before);
   assert.equal(f.box.oa2ReadRegistry_(f.ss).appointments[outside.id], undefined);
 });
 test('fifty persistent review rows cannot starve a later valid booking within bounded passes', () => {
@@ -506,10 +540,11 @@ test('fifty persistent review rows cannot starve a later valid booking within bo
   const secondNotes = f.source.state.noteWrites.slice(firstNotes.length), firstRows = new Set(firstNotes.map(note => note.row));
   assert.ok(secondNotes.length > 0 && secondNotes.length <= 10);
   assert.ok(secondNotes.every(note => !firstRows.has(note.row)), 'A later pass must progress to remaining warnings instead of rewriting the same notes');
-  assert.equal(first.bookedAdded + second.bookedAdded, 1);
+  assert.equal(first.registered + second.registered, 1);
+  assert.equal(first.bookedAdded + second.bookedAdded, 0);
   assert.ok(f.source.state.matrix[51][f.headers.indexOf('Omni Lead ID')]);
   assert.deepEqual(f.source.state.matrix.slice(1, 51), orphans, 'Review-only evidence must remain byte-for-byte intact');
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
 });
 test('one priority pass writes at most fifty accepted identities and a later pass completes the remainder', () => {
   const f = nativeFixture({ fields: { '跟進狀態': '待跟進', '預約日期': '', '預約時間': '' } });
@@ -531,7 +566,7 @@ test('a start Account cursor never wraps back to an earlier review candidate wit
   assert.equal(later.processedAccounts.length, 0); assert.equal(f.writes().length, 0);
   const next = f.run({ startAccountIndex: 0, maxAccounts: 1 });
   assert.equal(next.processedAccounts.length, 1); assert.equal(next.attemptedAccountIndex, 3);
-  assert.equal(next.nextAccountIndex, 4); assert.equal(next.bookedAdded, 1);
+  assert.equal(next.nextAccountIndex, 4); assert.equal(next.bookedAdded, 0);
 });
 test('a selected Account failure advances only its maintenance cursor after priority registration', () => {
   const f = timerFixture({ processError: true }); let error;
@@ -540,12 +575,18 @@ test('a selected Account failure advances only its maintenance cursor after prio
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '1'); assert.equal(f.counts.release, 1);
   if (error) assert.match(error.message, /Synthetic account failure/);
 });
-test('a post-commit CS display failure cannot pin the timer cursor to one Account', () => {
-  const f = timerFixture({ cursor: 3, displayError: true }); let error;
-  try { f.box.omniArrivalV2Timer(); } catch (caught) { error = caught; }
-  assert.equal(f.counts.priority, 1); assert.equal(f.counts.process, 1); assert.equal(f.counts.display, 1);
+test('timer runs Account reconciliation and advances without refreshing CS display fields', () => {
+  const f = timerFixture({ cursor: 3 });
+  const result = f.box.omniArrivalV2Timer({ triggerUid: 'scheduled' });
+  assert.equal(result.changes, 0);
+  assert.equal(f.counts.priority, 1); assert.equal(f.counts.process, 1); assert.equal(f.counts.display, 0);
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '4'); assert.equal(f.counts.release, 1);
-  if (error) assert.match(error.message, /post-commit display failure/);
+});
+test('explicit maintenance can refresh CS display fields during Account reconciliation', () => {
+  const f = timerFixture({ allowDisplay: true });
+  const result = f.box.omniArrivalV2Timer({ refreshCsDisplay: true });
+  assert.equal(f.counts.display, 1);
+  assert.deepEqual(result.csProjection, { ok: true, changed: 1 });
 });
 test('the real timer commits one GOS identity batch without also running malformed Main maintenance', () => {
   const f = nativeFixture({ badMain: true }); let released = 0;
@@ -557,7 +598,7 @@ test('the real timer commits one GOS identity batch without also running malform
   f.box.oa2ProcessAccount_ = () => { maintenance++; throw Error('Identity-only timer must not run another heavy Account context'); };
   const receipt = f.box.omniArrivalV2Timer();
   assert.ok(f.cell('Omni Lead ID')); assert.ok(f.cell('Appointment ID'));
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
   assert.equal(receipt.identityOnly, true); assert.equal(maintenance, 0);
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '4'); assert.equal(released, 1);
   assert.equal(f.sources.get('Alyssa Main').state.writes.length, 0);
@@ -590,7 +631,7 @@ test('a persistent Main review yields its cursor so the next timer can commit a 
   const first = f.box.omniArrivalV2Timer();
   assert.equal(first.review, true); assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '1'); assert.equal(f.cell('Omni Lead ID'), '');
   const second = f.box.omniArrivalV2Timer();
-  assert.equal(second.identityOnly, true); assert.equal(second.identity.bookedAdded, 1);
+  assert.equal(second.identityOnly, true); assert.equal(second.identity.bookedAdded, 0);
   assert.equal(f.script.get('OMNI_ARRIVAL_V2_CURSOR'), '4'); assert.equal(heavy, 0);
   assert.deepEqual(main.state.matrix, before); assert.ok(f.cell('Omni Lead ID'));
 });
@@ -619,7 +660,7 @@ test('duplicated exact identity claims receive a specific visible rejection on b
   assert.ok(f.source.getRange(3, column).getNote().startsWith('Other colleague original note'));
   assert.deepEqual(f.source.state.matrix, before);
 });
-test('a review note clears only after the same target has a successful registry/queue readback', () => {
+test('a review note clears only after the same target has a successful source and registry readback', () => {
   const f = nativeFixture({ fields: { 'Appointment ID': 'appt_unregistered_synthetic' } }), cell = statusCell(f);
   cell.setNote(colleagueNote); f.run(); const warning = cell.getNote(); assert.ok(warning.includes(identityNoteMarker));
   f.source.state.matrix[1][f.headers.indexOf('Appointment ID')] = '';
@@ -628,8 +669,8 @@ test('a review note clears only after the same target has a successful registry/
   assert.ok(cell.getNote().startsWith(colleagueNote));
   assert.ok(cell.getNote().includes(identityNoteMarker), 'Allocated ID or durable intent alone must not clear the rejection note');
   fail = false; const success = f.run();
-  assert.equal(success.bookedAdded, 1); assert.equal(cell.getNote(), colleagueNote, 'Clear only the owned suffix; preserve every original manual byte');
-  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 1);
+  assert.equal(success.bookedAdded, 0); assert.equal(cell.getNote(), colleagueNote, 'Clear only the owned suffix; preserve every original manual byte');
+  assert.equal(f.box.oa2ReadQueue_(f.ss, false).length, 0);
 });
 test('status-note CAS preserves a concurrent business edit and does not annotate a stale row', () => {
   const f = nativeFixture(), snap = f.box.oa2AccountSnapshot_(f.source, false), cell = statusCell(f);
@@ -710,7 +751,7 @@ test('explicit manual admission under an active idle hint keeps imported Book ti
   const f=nativeFixture(),original=f.box.oa3CommitIdentityBookings_;let seen;
   f.box.omniStaffPriorityActive_=()=>true;
   f.box.oa3CommitIdentityBookings_=(...args)=>{seen=args[5];return original(...args);};
-  const receipt=f.run({manualRequested:true});assert.equal(receipt.skipped,undefined);assert.equal(receipt.bookedAdded,1);assert.equal(receipt.accountFailures.length,0);
+  const receipt=f.run({manualRequested:true});assert.equal(receipt.skipped,undefined);assert.equal(receipt.bookedAdded,0);assert.equal(receipt.accountFailures.length,0);
   assert.equal(seen.manualRequested,true);assert.equal(seen.staffEdit,false);assert.equal(seen.bookingMutation,false);
   const a=f.box.oa2ReadRegistry_(f.ss).appointments[f.cell('Appointment ID')];assert.equal(a.bookedAt,'');assert.equal(a.provenance,'legacy_registration_unknown');
 });
@@ -747,7 +788,11 @@ test('manualRequested does not bypass duplicate global identity review under act
 });
 
 function interruptedAllocationFixture() {
-  const f=nativeFixture();f.run();
+  // Seed a pre-cutover allocation with the real allocator, then restore the live policy.
+  const f=nativeFixture(), planQueue=f.box.oa2PlanQueue_;
+  f.box.oa2PlanQueue_=(ctx, queue) => planQueue(ctx, queue, new Set(Object.keys(ctx.appointments)));
+  f.run();
+  f.box.oa2PlanQueue_=planQueue;
   f.queue.state.matrix[7][arrivalHeaders.indexOf('Record Origin')]='allocating';
   f.registry.state.matrix[1][f.registryHeaders().indexOf('Pending Queue Before')]='["","","",""]';
   f.queue.state.matrix[7][arrivalHeaders.indexOf('備註')]='Retain colleague recovery note';
@@ -809,17 +854,17 @@ test('a timed-out manual identity step discovers a genuine booking through Sheet
   const f=retryDiscoveryFixture(),raw=f.run();
   assert.equal(f.gets.length,2);assert.equal(f.control.nativeDisplay,0);assert.equal(f.control.apiWrites,0);
   for(const key of ['registered','recovered','bookedAdded','review'])assert.equal(raw[key],native[key]);
-  assert.equal(raw.bookedAdded,1);assert.equal(raw.accountFailures.length,0);
+  assert.equal(raw.bookedAdded,0);assert.equal(raw.accountFailures.length,0);
   const pointer=f.cell('Appointment ID'),booking=f.box.oa2ReadRegistry_(f.ss).appointments[pointer],q=f.box.oa2ReadQueue_(f.ss,false);
   assert.equal(f.cell('Omni Lead ID'),base.cell('Omni Lead ID'));assert.equal(pointer,base.cell('Appointment ID'));
-  assert.equal(q.length,1);assert.equal(q[0].appointmentId,pointer);assert.equal(q[0].entryId,booking.queueId);assert.equal(booking.bookedAt,'');
+  assert.equal(q.length,0);assert.equal(booking.queueId,'');assert.equal(booking.bookedAt,'');
 });
 for(const cell of [
   {userEnteredValue:{formulaValue:'="已預約"'},effectiveValue:{stringValue:'已預約'},formattedValue:'已預約'},
   {effectiveValue:{stringValue:'已預約'},formattedValue:'已預約'}
 ])test('a complete '+(cell.userEnteredValue?'formula':'spill')+' display result preserves native booking discovery',()=>{
   const f=retryDiscoveryFixture();f.raw(f.target,2,'跟進狀態',cell);
-  const r=f.run();assert.equal(f.gets.length,2);assert.equal(r.bookedAdded,1);assert.equal(f.control.nativeDisplay,0);assert.equal(f.control.apiWrites,0);
+  const r=f.run();assert.equal(f.gets.length,2);assert.equal(r.bookedAdded,0);assert.equal(f.control.nativeDisplay,0);assert.equal(f.control.apiWrites,0);
 });
 for(const [reason,damage] of [
   ['wrong workbook',r=>{r.spreadsheetId='foreign_workbook';}],
@@ -832,12 +877,12 @@ for(const [reason,damage] of [
   ['truncated body without extent',r=>{const s=r.sheets.find(s=>s.properties.title==='Alyssa Main'),b=s.data.find(b=>b.startRow);delete b.rowMetadata;delete b.rowData;}]
 ])test('an unverified API retry uses the native reader and completes a genuine candidate: '+reason,()=>{
   const f=retryDiscoveryFixture();f.control.afterGet=(r,n)=>{if(n===2)damage(r);};
-  const result=f.run();assert.equal(f.gets.length,2);assert.ok(f.control.nativeDisplay>0);assert.equal(result.bookedAdded,1);assert.equal(f.control.apiWrites,0);
+  const result=f.run();assert.equal(f.gets.length,2);assert.ok(f.control.nativeDisplay>0);assert.equal(result.bookedAdded,0);assert.equal(f.control.apiWrites,0);
 });
 test('formula errors and missing nonempty display values fall back to the ordinary source',()=>{
   for(const cell of [{userEnteredValue:{formulaValue:'=NA()'},effectiveValue:{errorValue:{type:'N_A'}}},{effectiveValue:{stringValue:'已預約'}}]){
     const f=retryDiscoveryFixture();f.raw(f.target,2,'跟進狀態',cell);
-    assert.equal(f.run().bookedAdded,1);assert.ok(f.control.nativeDisplay>0);assert.equal(f.control.apiWrites,0);
+    assert.equal(f.run().bookedAdded,0);assert.ok(f.control.nativeDisplay>0);assert.equal(f.control.apiWrites,0);
   }
 });
 test('duplicate claims across two outside Accounts block the genuine candidate found through the API',()=>{
@@ -937,7 +982,7 @@ for(const [header,reason] of [['Appointment ID','identity_metadata_contract'],['
     const before=f.writes().length,r=f.run({manualRequested:true,accountNames:['GOS Beauty']});
     assert.ok(r.accountFailures.some(e=>e.accountIndex===f.accountNames().indexOf('Alyssa Main')&&e.reason===reason));
     if(reason==='identity_metadata_contract'){assert.equal(r.blocked,true);assert.equal(f.writes().length,before);}
-    else{assert.equal(r.bookedAdded,1);assert.equal(other.state.writes.length,0);}
+    else{assert.equal(r.bookedAdded,0);assert.equal(other.state.writes.length,0);}
   });
 test('an allocating row with no matching source pointer cannot be recovered by the next manual Account',()=>{
   const f=interruptedAllocationFixture();f.queue.state.matrix[7][arrivalHeaders.indexOf('Appointment ID')]='appt_unknown';

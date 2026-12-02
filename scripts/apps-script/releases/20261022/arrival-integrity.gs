@@ -56,7 +56,6 @@ function oa2EnsureUnqueuedSourceShow_(ctx,record,queue) {
     a.state='completed';a.outcome='Show';a.arrivalDate=day;a.outcomeAt='';a.revision++;a.updatedAt=ctx.now;
     oa2Event_(ctx,a,'source_show_reconciled',before,'source_reconciliation');
   }
-  if(!a.queueId)a.queueId=ctx.id('arrival');
   record.appointmentId=a.id;
   return a;
 }

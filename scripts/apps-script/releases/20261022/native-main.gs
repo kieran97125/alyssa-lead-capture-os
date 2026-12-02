@@ -99,7 +99,6 @@ function onOpen() {
     .addItem('搜尋電話移到底部', 'searchOmniPhoneToBottom')
     .addItem('新建另一次預約（保留歷史）', 'createAnotherOmniAppointmentV2')
     .addItem('到店流程檢查（唯讀）', 'showOmniArrivalCheck')
-    .addItem('手動同步已預約', 'syncAllBookedArrivals')
     .addToUi();
 }
 
@@ -850,14 +849,16 @@ function oa2QueueState_(appt,today) {
   return '待確認';
 }
 function oa2Due_(appt,today) { return ['active','unscheduled'].includes(appt.state) && !appt.outcome; }
-/** Queue IDs are fixed strings, not row numbers; existing completed historical rows are never recreated. */
-function oa2PlanQueue_(ctx,queueRows) {
+/** A colleague selects new arrival entries explicitly. Background runs may
+ * update an existing row or finish a verified allocation already in a slot. */
+function oa2PlanQueue_(ctx,queueRows,manualAppointmentIds) {
   const byId={}; const duplicate=new Set();
   queueRows.forEach(q=> { if(q.appointmentId) { if(byId[q.appointmentId]) duplicate.add(q.appointmentId); else byId[q.appointmentId]=q; } });
   duplicate.forEach(id=>ctx.errors.push('Duplicate queue appointment ID '+id));
   const operations=[];
   Object.keys(ctx.appointments).forEach(id=> {
     const a=ctx.appointments[id], q=byId[id]; if(duplicate.has(id) || (ctx.retiredQueueAppointmentIds && ctx.retiredQueueAppointmentIds.has(id))) return;
+    if(!q && (!manualAppointmentIds || !manualAppointmentIds.has(id)))return;
     if(!a.outcome && a.provenance!=='legacy_show' && !a.pendingArrivalOverride && (q || oa2Due_(a,ctx.today)))oa2SetPendingArrivalDate_(ctx,a.id,'','queue_default_upgrade',true);
     if(q) { if(q.entryId!==a.queueId && !(q.origin==='allocating'&&!q.entryId)) {ctx.errors.push('Queue entry ID mismatch '+id);return;} if(q.origin==='allocating') { operations.push({kind:'append',appt:a,row:q.row,entryId:a.queueId,recovery:true,state:oa2QueueState_(a,ctx.today)}); } else if(q.origin!=='legacy_show') operations.push({kind:'refresh',appt:a,row:q.row,state:oa2QueueState_(a,ctx.today)}); }
     else if(a.queueId) { operations.push({kind:'append',appt:a,entryId:a.queueId,recovery:true,state:oa2QueueState_(a,ctx.today)}); }
@@ -1738,7 +1739,7 @@ function oa2ProcessAccount_(ss,sheet,mode,edit,dryRun,trace,policy) {
       result.remainingQueueOps=receipt.remainingQueueOps;result.appliedQueueOps=receipt.appliedQueueOps;result.newQueue=receipt.newQueue;
     }else if(prepareOnly||bounded)throw new Error('Account receipt was not verified.');
   }
-  if(!dryRun&&!prepareOnly&&typeof oa3AfterSync_==='function')oa3AfterSync_(ss);try{console.log(JSON.stringify({handler:'omni_arrival_reconciliation',dryRun,staged:prepareOnly,deferredReason:manual&&manual.reviewRows.size?'source_state_needs_review':deferredQueueConflicts?'queue_input_needs_review':'',deferredQueueConflicts,deferredSourceRecords:snap.deferredRows.size}));}catch(ignored){}return result;
+  try{console.log(JSON.stringify({handler:'omni_arrival_reconciliation',dryRun,staged:prepareOnly,deferredReason:manual&&manual.reviewRows.size?'source_state_needs_review':deferredQueueConflicts?'queue_input_needs_review':'',deferredQueueConflicts,deferredSourceRecords:snap.deferredRows.size}));}catch(ignored){}return result;
 }
 function verifyOmniArrivalV2() {
   const ss=oa2Spreadsheet_(),issues=[],details={};
@@ -1829,7 +1830,7 @@ function pauseOmniArrivalTimerForRecovery20261116() {
 function resumeOmniArrivalTimerAfterRecovery20261116() {
   PropertiesService.getScriptProperties().deleteProperty('OMNI_ARRIVAL_TIMER_MAINTENANCE_UNTIL');const result={paused:false};console.log(JSON.stringify(result));return result;
 }
-function omniArrivalV2Timer() {
+function omniArrivalV2Timer(options) {
   if(!oa2Enabled_())return{enabled:false};if(omniArrivalTimerMaintenanceActive_())return{paused:true,reason:'maintenance_pause'};
   if(omniArrivalManualLeaseActive_())return{busy:true,reason:'manual_priority'};
   if(omniStaffPriorityActive_())return omniStaffPriorityTimerSkip_();const lock=LockService.getDocumentLock();if(!lock.tryLock(1000))return{busy:true};try{
@@ -1852,13 +1853,16 @@ function omniArrivalV2Timer() {
     }
     if(identity.review&&identity.attemptedAccountIndex===i){props.setProperty(OA2.CURSOR,String((i+1)%OMNI_ACCOUNT_TABS.length));return {identity,review:true,identityOnly:true,deferredAccountReconciliation:true};}
     if(typeof oa3AdmitMaintenance_==='function'){const maintenance=oa3AdmitMaintenance_(ss);if(maintenance)return Object.assign({},maintenance,{identity});}
-    // Once this Account starts, a failed post-commit projection must not starve
-    // the remaining Accounts. Its durable journal is retried on the next cycle.
+    // Advance even when reconciliation fails so other Accounts can run.
+    // The durable journal is retried on the next cycle.
     let failed;
     try {
       const result=oa2ProcessAccount_(ss,ss.getSheetByName(OMNI_ACCOUNT_TABS[i]),'scan',null,false);
-      const csProjection=oa2TryRefreshQueueCs_(ss,{documentLock:lock,accountNames:[OMNI_ACCOUNT_TABS[i]],includeHistory:i===0});
-      return Object.assign({},result,{csProjection,identity});
+      if(options&&options.refreshCsDisplay===true){
+        const csProjection=oa2TryRefreshQueueCs_(ss,{documentLock:lock,accountNames:[OMNI_ACCOUNT_TABS[i]],includeHistory:i===0});
+        return Object.assign({},result,{csProjection,identity});
+      }
+      return Object.assign({},result,{identity});
     }catch(error){failed=error;throw error;}
     finally{try{props.setProperty(OA2.CURSOR,String((i+1)%OMNI_ACCOUNT_TABS.length));}catch(cursorError){if(!failed)throw cursorError;console.log(JSON.stringify({handler:'arrival_account_cursor',advanced:false}));}}
   }finally{lock.releaseLock();}
@@ -2785,7 +2789,7 @@ function catchUpOmniArrivalV2() {
     const remaining=budgetMs-(Date.now()-started),reserve=Math.max(30000,Math.ceil(lastDurationMs*1.5));
     if(remaining<reserve){stopReason='time_budget';break;}
     const stepStarted=Date.now();let result;
-    try{result=omniArrivalV2Timer();}
+    try{result=omniArrivalV2Timer({refreshCsDisplay:true});}
     catch(error){log(summary('account_failure'));throw error;}
     if(result&&result.busy){stopReason='busy';break;}
     if(result&&result.paused===true&&result.reason==='maintenance_pause'){stopReason='maintenance_pause';break;}

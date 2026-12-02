@@ -8,7 +8,7 @@ const vm=require('node:vm');
 function buildStagedIdentityQa(release='20261022') {
   if(!/^\d{8}$/.test(release))throw Error('Expected a dated native release');
   const root=path.join(__dirname,'apps-script/releases',release);
-  const names=['native-main.gs','arrival-workflow.gs','arrival-integrity.gs','identity-isolated-qa.gs'];
+  const names=['native-main.gs','arrival-workflow.gs','arrival-integrity.gs','manual-arrival-add.gs','identity-isolated-qa.gs'];
   const files=names.map(name=>({name,source:fs.readFileSync(path.join(root,name),'utf8')}));
   const handler='verifyIdentityPriorityCandidateIsolated20261022';
   const source=[

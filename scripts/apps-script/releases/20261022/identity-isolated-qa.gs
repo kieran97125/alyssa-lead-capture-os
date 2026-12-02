@@ -104,24 +104,33 @@ function verifyIdentityPriorityIsolated20261022() {
     let leadId,appointmentId;
     if(!phase('bad_header_isolation_and_real_booking_commit',lock=>{
       const result=oa2PrioritizeSourceIdentities_(fixture,lock,{accountNames:['GOS Beauty']});SpreadsheetApp.flush();
-      assert(result.registered===2&&result.bookedAdded===2,'first_pass_counts');
+      assert(result.registered===2&&result.bookedAdded===0,'first_pass_counts');
       assert(result.accountFailures.some(item=>item.accountIndex===OMNI_ACCOUNT_TABS.indexOf('Alyssa Main')),'bad_header_not_isolated');
       const ids=readIds();leadId=ids.leadId;appointmentId=ids.appointmentId;
       assert(!!leadId&&!!appointmentId,'source_identity_not_persisted');
       const registry=oa2ReadRegistry_(fixture).appointments[appointmentId],rows=oa2ReadQueue_(fixture,false);
       assert(registry&&registry.leadId===leadId&&registry.account==='GOS Beauty','registry_identity_readback');
       assert(registry.state==='active'&&!registry.outcome&&registry.date===future&&registry.time==='14:00','registry_schedule_readback');
-      const ownQueue=rows.find(row=>row.appointmentId===appointmentId);
-      assert(rows.length===2&&ownQueue&&ownQueue.raw[23]===leadId,'queue_identity_readback');
+      assert(!rows.length&&!registry.queueId,'booking_automatically_queued');
       const secondIds=booked.getRange(3,meta,1,2).getValues()[0];
       assert(!!secondIds[0]&&!!secondIds[1]&&secondIds[0]!==leadId&&secondIds[1]!==appointmentId,'distinct_appointments_merged');
       assert(sourceBusiness(booked)===beforeBooked&&sourceBusiness(enquiry)===beforeEnquiry,'source_business_changed');
+      const added=oa4AddSelectedBookedArrivals_(fixture,booked,new Set([2]),lock);
+      SpreadsheetApp.flush();
+      assert(added.added===1&&added.existing===0&&!added.review,'selected_booking_not_accepted');
+      const manualRows=oa2ReadQueue_(fixture,false),ownQueue=manualRows.find(row=>row.appointmentId===appointmentId);
+      const retained=oa2ReadRegistry_(fixture).appointments[appointmentId];
+      assert(manualRows.length===1&&ownQueue&&ownQueue.raw[23]===leadId&&ownQueue.entryId===retained.queueId,'manual_queue_identity_readback');
+      assert(!oa2ReadRegistry_(fixture).appointments[secondIds[1]].queueId,'unselected_booking_queued');
+      assert(sourceBusiness(booked)===beforeBooked,'selected_booking_changed_source');
+      const repeated=oa4AddSelectedBookedArrivals_(fixture,booked,new Set([2]),lock);
+      assert(repeated.added===0&&repeated.existing===1,'selected_booking_duplicated');
       const row=ownQueue.row;
       queue.getRange(row,queueHeaders.indexOf('備註')+1).setValue('Keep arrival QA note\n第二行');
       queue.getRange(row,queueHeaders.indexOf('試做價')+1).setValue(123);
       queue.getRange(row,queueHeaders.indexOf('開單金額')+1).setValue(456);
       queue.getRange(row,queueHeaders.indexOf('總金額')+1).setValue(579);
-      receipt.firstPass={registered:result.registered,bookedAdded:result.bookedAdded,queueRows:rows.length};
+      receipt.firstPass={registered:result.registered,bookedAdded:result.bookedAdded,queueRows:rows.length,manuallyAdded:added.added};
     }))return finish();
     if(!phase('enquiry_identity_without_appointment',lock=>{
       const result=oa2PrioritizeSourceIdentities_(fixture,lock,{accountNames:['Ineffable']});SpreadsheetApp.flush();
@@ -137,7 +146,7 @@ function verifyIdentityPriorityIsolated20261022() {
       const result=oa2PrioritizeSourceIdentities_(fixture,lock,{accountNames:['GOS Beauty']});SpreadsheetApp.flush();
       const ids=readIds();assert(ids.leadId===leadId&&ids.appointmentId===appointmentId,'exact_pointer_not_restored');
       assert(result.recovered===1&&result.registered===0&&result.bookedAdded===0,'recovery_counts');
-      assert(oa2ReadQueue_(fixture,false).length===2,'recovery_duplicated_queue');
+      assert(oa2ReadQueue_(fixture,false).length===1,'recovery_duplicated_queue');
       assert(JSON.stringify(queue.getRange(OA2.FIRST_ROW,1,2,queueHeaders.length).getValues())===retainedQueue,'arrival_business_changed');
       assert(sourceBusiness(booked)===beforeBooked&&sourceBusiness(enquiry)===beforeEnquiry,'source_business_changed');
       receipt.recovery={recovered:result.recovered,bookedAdded:result.bookedAdded};
@@ -147,7 +156,7 @@ function verifyIdentityPriorityIsolated20261022() {
       const result=oa2PrioritizeSourceIdentities_(fixture,lock);SpreadsheetApp.flush();
       assert(result.registered===0&&result.recovered===0&&result.bookedAdded===0,'repeat_not_missing_only');
       assert(fixture.getSheetByName(OA2.HISTORY).getLastRow()===beforeHistory&&fixture.getSheetByName(OA2.LEDGER).getLastRow()===beforeRegistry,'repeat_rewrote_history');
-      assert(oa2ReadQueue_(fixture,false).length===2,'repeat_duplicated_queue');
+      assert(oa2ReadQueue_(fixture,false).length===1,'repeat_duplicated_queue');
       assert(JSON.stringify(queue.getRange(OA2.FIRST_ROW,1,2,queueHeaders.length).getValues())===retainedQueue,'repeat_changed_arrival_business');
     }))return finish();
     if(!phase('conflicting_anchor_is_rejected_without_allocation',()=>{
@@ -183,8 +192,8 @@ function verifyIdentityPriorityIsolated20261022() {
       assert(!note.includes('10000003')&&!note.includes('appt_unregistered_synthetic_fixture'),'normal_cs_note_leaked_source_values');
       assert(JSON.stringify(booked.getRange(4,1,1,OMNI_HEADERS.length).getValues()[0])===rejectedBusiness,'normal_cs_rejection_changed_business_values');
       assert(fixture.getSheetByName(OA2.LEDGER).getLastRow()===rejectionRegistryRows&&fixture.getSheetByName(OA2.HISTORY).getLastRow()===rejectionHistoryRows,'normal_cs_rejection_grew_registry_or_history');
-      assert(oa2ReadQueue_(fixture,false).length===2&&JSON.stringify(queue.getRange(OA2.FIRST_ROW,1,2,queueHeaders.length).getValues())===retainedQueue,'normal_cs_rejection_changed_arrival_values');
-      receipt.normalCsRejection={rejected:true,allocationAttempts,manualNotePreserved:true,businessValuesUnchanged:true,queueRows:2};
+      assert(oa2ReadQueue_(fixture,false).length===1&&JSON.stringify(queue.getRange(OA2.FIRST_ROW,1,2,queueHeaders.length).getValues())===retainedQueue,'normal_cs_rejection_changed_arrival_values');
+      receipt.normalCsRejection={rejected:true,allocationAttempts,manualNotePreserved:true,businessValuesUnchanged:true,queueRows:1};
     }))return finish();
     receipt.ok=true;receipt.allFixturePhasesVerified=true;return finish();
   } catch(error) {
