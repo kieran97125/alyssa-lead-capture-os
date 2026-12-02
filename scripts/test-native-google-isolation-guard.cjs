@@ -32,6 +32,7 @@ function harness(options={}) {
       f.box[key]=()=>{throw Error(`Candidate called outer operational helper ${key}`);};
     }
   }
+  if(!options.staged)vm.runInContext(fs.readFileSync('scripts/apps-script/releases/20261022/manual-arrival-add.gs','utf8'),f.box);
   const beforeGlobals=new Map(Object.keys(f.box).map(key=>[key,f.box[key]]));
   const qa=options.staged?buildStagedIdentityQa().source:fs.readFileSync('scripts/apps-script/releases/20261022/identity-isolated-qa.gs','utf8');
   vm.runInContext(qa,f.box);
@@ -66,7 +67,7 @@ for(const mode of ['staff','busy','staffAfterLock']) {
   assert.deepEqual([...f.script],f.beforeScript);assert.deepEqual([...f.document],f.beforeDocument);assert.equal(f.counts.releases,1);f.restored();passed++;
 }
 {
-  const f=harness();f.box.oa2PrioritizeSourceIdentities_=()=>{f.script.set('QA_EXTERNAL_WRITER','preserved');return {registered:2,bookedAdded:2,accountFailures:[]};};
+  const f=harness();f.box.oa2PrioritizeSourceIdentities_=()=>{f.script.set('QA_EXTERNAL_WRITER','preserved');return {registered:2,bookedAdded:0,accountFailures:[]};};
   const r=f.run();assert.equal(r.ok,false);assert.equal(f.script.get('QA_EXTERNAL_WRITER'),'preserved');assert.equal(r.phases[0].projectPropertiesUnchanged,false);
   f.restored();passed++;
 }
@@ -82,13 +83,13 @@ for(const mode of ['staff','busy','staffAfterLock']) {
 }
 {
   const f=harness(),r=f.run();assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.passed.length,6);assert.equal(r.allFixturePhasesVerified,true);
-  assert.ok(r.phases.every(x=>x.projectPropertiesUnchanged));assert.equal(r.firstPass.registered,2);assert.equal(r.firstPass.bookedAdded,2);assert.equal(r.enquiry.registered,1);assert.equal(r.recovery.recovered,1);
+  assert.ok(r.phases.every(x=>x.projectPropertiesUnchanged));assert.equal(r.firstPass.registered,2);assert.equal(r.firstPass.bookedAdded,0);assert.equal(r.firstPass.manuallyAdded,1);assert.equal(r.enquiry.registered,1);assert.equal(r.recovery.recovered,1);
   assert.equal(r.normalCsRejection.allocationAttempts,0);assert.equal(r.normalCsRejection.manualNotePreserved,true);
   assert.equal(f.counts.releases,6);assert.deepEqual([...f.script],f.beforeScript);assert.deepEqual([...f.document],f.beforeDocument);f.restored();passed++;
 }
 {
   const f=harness({staged:true}),r=f.run();assert.equal(r.ok,true,JSON.stringify(r));assert.equal(r.passed.length,6);
-  assert.equal(r.firstPass.registered,2);assert.equal(r.firstPass.bookedAdded,2);assert.equal(r.enquiry.registered,1);
+  assert.equal(r.firstPass.registered,2);assert.equal(r.firstPass.bookedAdded,0);assert.equal(r.firstPass.manuallyAdded,1);assert.equal(r.enquiry.registered,1);
   assert.deepEqual([...f.script],f.beforeScript);assert.deepEqual([...f.document],f.beforeDocument);f.restored();passed++;
 }
 {

@@ -12,7 +12,7 @@ function fixture(options = {}) {
   const fields = { '最後更新日期':'2026-10-18', 'Created At':'2026-10-01', '跟進狀態':'已預約', 'CS同事名':'Synthetic CS', '品牌':a.brand, '預約日期':a.date, '預約時間':a.time, '客人姓名':a.name, '電話':a.phone, '療程 / 優惠':a.treatment, '療程項目':a.treatment, '分店':a.branch, 'CS Remark':'Preserve source remark', 'Account':a.account, 'Omni Lead ID':a.leadId, 'Appointment ID':a.id, 'Booking Registered At':a.bookedAt, '到店結果':a.outcome, '到店結果更新時間':a.outcomeAt, ...options.fields };
   for (const name of f.accountNames()) sources.set(name, sheet(name, headers, name === a.account ? [valuesRow(headers, fields)] : []));
   const queue = sheet('到店紀錄', arrivalHeaders, [], 7), registry = sheet('_appointment_registry', f.registryHeaders(), [f.box.oa2LedgerRow_(a)]), history = sheet('_appointment_history', f.historyHeaders());
-  queue.appendRow(valuesRow(arrivalHeaders, { '品牌':a.brand, '電話':a.phone, '客人／預約':'Synthetic visit', 'CS同事名':'Keep CS', '預約日期':a.date, '時間':a.time, '結果':f.box.oa2QueueStatus_(a), '到店日期':f.box.oa2QueueArrivalDate_(a), '備註':'Keep queue remark', 'Account':a.account, '穩定客戶識別（內部）':a.customerKey, '到店紀錄ID（內部）':a.queueId, 'Appointment ID':a.id, 'Schedule Revision':a.revision, 'Queue State':f.box.oa2QueueState_(a,'2026-11-16'), 'Omni Lead ID':a.leadId, 'Record Origin':'managed', '來源':'Keep source', '試做價':0, '開單金額':1280, '總金額':'=SUM(AF8:AG8)' }));
+  if (!options.withoutQueue) queue.appendRow(valuesRow(arrivalHeaders, { '品牌':a.brand, '電話':a.phone, '客人／預約':'Synthetic visit', 'CS同事名':'Keep CS', '預約日期':a.date, '時間':a.time, '結果':f.box.oa2QueueStatus_(a), '到店日期':f.box.oa2QueueArrivalDate_(a), '備註':'Keep queue remark', 'Account':a.account, '穩定客戶識別（內部）':a.customerKey, '到店紀錄ID（內部）':a.queueId, 'Appointment ID':a.id, 'Schedule Revision':a.revision, 'Queue State':f.box.oa2QueueState_(a,'2026-11-16'), 'Omni Lead ID':a.leadId, 'Record Origin':'managed', '來源':'Keep source', '試做價':0, '開單金額':1280, '總金額':'=SUM(AF8:AG8)' }));
   const sheets = new Map([...sources, ['到店紀錄',queue], ['_appointment_registry',registry], ['_appointment_history',history]]), ss = workbook(sheets), retired = new Set();
   f.box.oa4RetiredAppointmentIds_ = () => retired;
   // Display/sort is independently covered by the manual orchestration suite.
@@ -28,6 +28,20 @@ function fixture(options = {}) {
   const appendEvent = row => history.appendRow(row);
   const historyReads = () => history.state.reads;
   return {...f,a,headers,source,queue,registry,history,ss,retired,set,get,setQueue,run,appointments,queueRows,appendEvent,historyReads};
+}
+for (const queueId of ['', 'queue_reserved_before_cutover']) {
+  test('a scheduled booking remains outside the first tab during a scan, even with a prior queue ID: ' + Boolean(queueId), () => {
+    const f = fixture({ appointment: { queueId }, withoutQueue: true });
+    const before = clone(f.source.state.matrix[1].slice(0, 25));
+    const result = f.run(false);
+    assert.equal(result.newQueue, 0);
+    assert.equal(f.queueRows().length, 0);
+    assert.equal(f.queue.state.writes.length, 0);
+    assert.equal(f.appointments()[f.a.id].queueId, queueId);
+    assert.equal(f.appointments()[f.a.id].date, f.a.date);
+    assert.equal(f.get('Appointment ID'), f.a.id);
+    assert.deepEqual(clone(f.source.state.matrix[1].slice(0, 25)), before);
+  });
 }
 function withdrawal(f, mode = 'scan') {
   const ctx = {appointments:{[f.a.id]:clone(f.a)},now:'2026-10-19T00:00:00Z',today:'2026-10-19',events:[],errors:[],id:()=>{throw Error('A withdrawal must retain identity');}};
@@ -171,11 +185,11 @@ test('manual preparation saves only canonical source recovery intent; the next R
   assert.equal(f.history.state.matrix.filter(row=>row[4]==='canceled').length,1);const accepted=clone(f.registry.state.matrix);f.run();assert.deepEqual(clone(f.registry.state.matrix),accepted);assert.equal(f.history.state.matrix.filter(row=>row[4]==='canceled').length,1);
 });
 
-test('lost prepare acknowledgement replays a canonical successor without replacing its reserved queue identity',()=>{
+test('lost prepare acknowledgement replays a canonical successor without adding a first-tab row',()=>{
   const f=canceledFixture();f.set('預約日期','2026-10-25');let lost=true;f.source.state.afterWrite=()=>{if(lost){lost=false;throw Error('Synthetic lost prepare reply');}};
   assert.throws(()=>f.run({prepareOnly:true}),/lost prepare reply/);const intent=JSON.parse(f.get('Pending Appointment Snapshot')),nextId=intent.currentAppointmentId,next=intent.appointments.find(a=>a.id===nextId);
-  assert.ok(next.queueId);assert.equal(Object.keys(f.appointments()).length,1);assert.equal(f.queueRows().length,1);
-  f.run({prepareOnly:true});f.run();assert.equal(f.get('Appointment ID'),nextId);assert.equal(f.appointments()[nextId].queueId,next.queueId);assert.equal(f.queueRows().filter(q=>q.appointmentId===nextId).length,1);
+  assert.equal(next.queueId,'');assert.equal(Object.keys(f.appointments()).length,1);assert.equal(f.queueRows().length,1);
+  f.run({prepareOnly:true});f.run();assert.equal(f.get('Appointment ID'),nextId);assert.equal(f.appointments()[nextId].queueId,next.queueId);assert.equal(f.queueRows().filter(q=>q.appointmentId===nextId).length,0);
   const count=f.uuidCount();f.run();assert.equal(f.uuidCount(),count);assert.equal(Object.keys(f.appointments()).length,2);
 });
 
@@ -196,10 +210,10 @@ test('source booked→待跟進 retains identity and moves the existing pending 
 test('missed source withdrawal→booked creates exactly one canonical successor and leaves unknown Book time unknown',()=>{
   const f=fixture();f.set('跟進狀態','待跟進');f.run();const old=f.appointments()[f.a.id], historyRow=clone(f.queue.state.matrix[7]);
   f.set('跟進狀態','已預約');f.set('預約日期','2026-10-25');f.set('預約時間','16:00');const result=f.run(), all=f.appointments(), successor=all[f.get('Appointment ID')];
-  assert.equal(result.manualRebookedCount,1);assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,1);assert.equal(Object.keys(all).length,2);
+  assert.equal(result.manualRebookedCount,1);assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,0);assert.equal(Object.keys(all).length,2);
   assert.equal(successor.id,'appt_'+f.box.oa2Hash_(f.a.leadId+'|after:'+f.a.id));assert.equal(successor.previousId,f.a.id);assert.equal(successor.state,'active');assert.equal(successor.date,'2026-10-25');
   assert.equal(successor.bookedAt,'');assert.equal(successor.provenance,'legacy_registration_unknown');assert.equal(f.get('Booking Registered At'),'');
-  assert.deepEqual(all[f.a.id],old);assert.deepEqual(clone(f.queue.state.matrix[7]),historyRow);assert.equal(f.queueRows().length,2);
+  assert.deepEqual(all[f.a.id],old);assert.deepEqual(clone(f.queue.state.matrix[7]),historyRow);assert.equal(f.queueRows().length,1);
   const before=clone(f.registry.state.matrix), count=f.uuidCount(), again=f.run();assert.equal(again.manualRebookedCount,0);assert.equal(again.newQueue,0);assert.equal(f.uuidCount(),count);assert.deepEqual(clone(f.registry.state.matrix),before);
 });
 
@@ -268,13 +282,13 @@ for(const outcome of ['Show','No Show'])for(const forceNew of [false,true])test(
   const f=fixture({appointment:{state:'completed',outcome,arrivalDate:outcome==='Show'?'2026-10-18':'',outcomeAt:'2026-10-18T08:00:00Z',generatedArrivalDate:outcome==='Show'?'2026-10-18':''}}), before=f.appointments()[f.a.id];
   if(!forceNew)f.set('預約日期','2026-10-25');const column=f.headers.indexOf('預約日期')+1;
   const result=f.box.oa2ProcessAccount_(f.ss,f.source,'scan',{firstRow:2,lastRow:2,firstCol:column,lastCol:column,forceNew},false), all=f.appointments(), next=all[f.get('Appointment ID')];
-  assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,1);assert.equal(Object.keys(all).length,2);assert.equal(next.previousId,f.a.id);assert.ok(next.bookedAt);assert.equal(next.provenance,'observed_booking_edit');assert.deepEqual(all[f.a.id],before);
+  assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,0);assert.equal(Object.keys(all).length,2);assert.equal(next.previousId,f.a.id);assert.ok(next.bookedAt);assert.equal(next.provenance,'observed_booking_edit');assert.deepEqual(all[f.a.id],before);
 });
 
 test('an actual observed status edit can rebook an explicit user cancellation without weakening scans',()=>{
   const f=canceledFixture();f.history.state.matrix[1][7]='queue_edit';const before=f.appointments()[f.a.id],column=f.headers.indexOf('跟進狀態')+1;
   const result=f.box.oa2ProcessAccount_(f.ss,f.source,'scan',{firstRow:2,lastRow:2,firstCol:column,lastCol:column},false), next=f.appointments()[f.get('Appointment ID')];
-  assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,1);assert.equal(next.previousId,f.a.id);assert.ok(next.bookedAt);assert.deepEqual(f.appointments()[f.a.id],before);
+  assert.equal(result.manualReviewCount,0);assert.equal(result.newQueue,0);assert.equal(next.previousId,f.a.id);assert.ok(next.bookedAt);assert.deepEqual(f.appointments()[f.a.id],before);
 });
 
 test('a pure unobserved transition cannot infer a new booking merely from a completed schedule change',()=>{
@@ -308,13 +322,13 @@ test('fresh source CAS still rejects a colleague edit after policy planning with
   const registry=clone(f.registry.state.matrix);assert.throws(()=>f.run(),/Source changed|Account rows changed/);assert.equal(edited,true);assert.equal(f.get('CS Remark'),'Concurrent colleague remark');assert.deepEqual(clone(f.registry.state.matrix),registry);
 });
 
-test('fresh queue CAS still rejects a newly edited outcome during canonical successor allocation',()=>{
+test('fresh queue CAS still rejects a newly edited outcome during canonical successor registration',()=>{
   const f=canceledFixture({appointment:{pendingQueueBefore:JSON.stringify(['2026-10-18','15:00','待到店','2026-10-18'])}});f.setQueue('結果','待到店');f.setQueue('到店日期','2026-10-18');
   let edited=false;const original=f.box.oa2AllocateQueue_;f.box.oa2AllocateQueue_=(...args)=>{original(...args);if(!edited){edited=true;f.setQueue('結果','No Show');}};
   assert.throws(()=>f.run(),/outcome changed|input|changed during/);assert.equal(f.queue.state.matrix[7][arrivalHeaders.indexOf('結果')],'No Show');
   assert.equal(f.registry.state.matrix.filter(row=>row[0]===f.a.id).length,1,'The old owner remains unique even if a prior journal commit was accepted');
   const accepted=f.get('Appointment ID');f.setQueue('結果','取消');f.setQueue('到店日期','');const retry=f.run();
-  assert.equal(f.get('Appointment ID'),accepted);assert.equal(Object.keys(f.appointments()).length,2);assert.equal(retry.manualRebookedCount,0);assert.equal(f.queueRows().filter(q=>q.appointmentId===accepted).length,1,'Accepted source/journal recovery must not allocate a second successor');
+  assert.equal(f.get('Appointment ID'),accepted);assert.equal(Object.keys(f.appointments()).length,2);assert.equal(retry.manualRebookedCount,0);assert.equal(f.queueRows().filter(q=>q.appointmentId===accepted).length,0,'Registry recovery does not add a first-tab row');
 });
 
 test('a journal provider failure propagates without accepting a guessed source reversal',()=>{

@@ -411,7 +411,8 @@ function oa3CommitIdentityBookings_(ss,items,allSnaps,queue,ctx,options) {
     selected[a.id]=a;processed.push(item);
   });
   if(ctx.errors.length)throw new Error('Identity booking ownership requires review.');
-  const append=oa2PlanQueue_(Object.assign({},ctx,{appointments:selected}),queue);
+  const manualAppointmentIds=options&&options.addSelectedToArrival===true?new Set(Object.keys(selected)):undefined;
+  const append=oa2PlanQueue_(Object.assign({},ctx,{appointments:selected}),queue,manualAppointmentIds);
   if(append.some(op=>op.kind!=='append'))throw new Error('Identity priority cannot rewrite existing arrival inputs.');
   ops.push(...append);
   if(ctx.errors.length)throw new Error('Identity booking queue requires review.');
@@ -426,12 +427,13 @@ function oa3CommitIdentityBookings_(ss,items,allSnaps,queue,ctx,options) {
     oa3RefreshDisplay_(ss,false,{appointments:ctx.appointments,ids,sources:oa3ManualDisplaySources_(display,false),freshSources:()=>oa3ManualDisplaySources_(display,true)});
   }
   // Real source/registry/queue readback, not a success flag or an assumed UUID.
-  const retained=oa2ReadRegistry_(ss).appointments,currentQueue=oa2ReadQueue_(ss,false);
+  const retained=oa2ReadRegistry_(ss).appointments,currentQueue=oa2ReadQueue_(ss,false),appendedIds=new Set(added.map(op=>op.appt.id));
   processed.forEach(item=>{
     const s=item.snap,r=item.record,now=s.sheet.getRange(r.row,1,1,s.width).getValues()[0],a=retained[r.appointmentId];
     if(JSON.stringify(now.slice(0,s.meta-1))!==JSON.stringify(s.values[r.row-2].slice(0,s.meta-1))||oa2Text_(now[s.meta-1])!==r.leadId||oa2Text_(now[s.meta])!==r.appointmentId||!a||a.leadId!==r.leadId||a.account!==r.account||a.customerKey!==r.customerKey)throw new Error('Identity booking readback changed; preserving for review.');
     if(oa3ManualOpenAppointment_(a)){
       const matches=currentQueue.filter(q=>q.appointmentId===a.id);
+      if(!matches.length&&!byAppointment.has(a.id)&&!appendedIds.has(a.id))return;
       if(matches.length!==1||matches[0].entryId!==a.queueId||oa2Text_(matches[0].raw[23])!==a.leadId)throw new Error('Identity booking queue readback is incomplete; retry safely.');
     }
   });
