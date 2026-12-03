@@ -20,6 +20,8 @@ import {
   type LeadAuditCaptureResult,
 } from "@/lib/marketing/leadSheetAudit";
 import { publishLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
+import { parseManualArrivalDashboard, type ManualArrivalDashboardProjection } from "@/lib/marketing/manualArrivalDashboard";
+import { MANUAL_ARRIVAL_DASHBOARD_START } from "@/lib/marketing/leadDashboardMath";
 import { getHkMonthContext } from "@/lib/marketing/pacing";
 import {
   aggregateDailySpendRows,
@@ -36,6 +38,19 @@ const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const DEFAULT_MAX_ROWS = 5000;
 const MAX_CONFIGURED_ROWS = 20000;
 type SyncTrace = { phase: string; readAttempts: LeadSheetReadAttempt[] };
+
+function currentMonthArrivalTotals(projection: ManualArrivalDashboardProjection, today: string) {
+  const month = today.slice(0, 7);
+  const accounts = new Map<string, { accountId: string; showsThroughToday: number; pendingThisMonth: number }>();
+  for (const fact of projection.facts) {
+    if (fact.eventDate < MANUAL_ARRIVAL_DASHBOARD_START || !fact.eventDate.startsWith(month + "-")) continue;
+    const account = accounts.get(fact.accountId) ?? { accountId: fact.accountId, showsThroughToday: 0, pendingThisMonth: 0 };
+    if (fact.status === "show" && fact.eventDate <= today) account.showsThroughToday++;
+    if (fact.status === "pending") account.pendingThisMonth++;
+    accounts.set(fact.accountId, account);
+  }
+  return { month, throughDate: today, accounts: [...accounts.values()] };
+}
 
 type DataSourceRow = {
   id: string;
@@ -349,7 +364,7 @@ async function collectLeadFunnelMetrics(
   const leadTreatmentAliases = treatmentAliases(configuration.treatmentAliases);
   const month = getHkMonthContext();
   let finalTable: LiveLeadTable | undefined;
-  const { normalizedLiveTable, parsed, existingAudit } = await readValidatedLeadSnapshot({
+  const { normalizedLiveTable, parsed, existingAudit, manualArrivalDashboard } = await readValidatedLeadSnapshot({
     managed: configuration.sourceProfile === "alyssa_workspace_lead_funnel",
     attempts: options.trace.readAttempts,
     read: async () => {
@@ -358,6 +373,7 @@ async function collectLeadFunnelMetrics(
       // or the versioned read failed. No partial values survive that boundary.
       const rawLiveTable = await readLiveLeadTable(configuration, {
         versionedSegments: options.trace.readAttempts.length === 0,
+        includeManualArrivalDashboard: true,
       });
       finalTable = rawLiveTable;
       options.trace.phase = "source_normalization";
@@ -386,7 +402,11 @@ async function collectLeadFunnelMetrics(
         pendingAppointmentAuthority: normalizedLiveTable.pendingAppointmentAuthority,
         retainAllAuthoritativeArrivalDates: Boolean(normalizedLiveTable.arrivalOutcomeAuthority),
       });
-      return { normalizedLiveTable, parsed, existingAudit };
+      const arrivalTable = normalizedLiveTable.manualArrivalDashboard;
+      const manualArrivalDashboard = arrivalTable ? parseManualArrivalDashboard({
+        ...arrivalTable, brands, brandAliases: leadBrandAliases, leadGroups: parsed.groups,
+      }) : undefined;
+      return { normalizedLiveTable, parsed, existingAudit, manualArrivalDashboard };
     },
   }).catch(async (error: unknown) => {
     if (error instanceof BookingRegistrationError && finalTable) {
@@ -473,6 +493,7 @@ async function collectLeadFunnelMetrics(
     dashboardGroups: normalizedLiveTable.arrivalOutcomeAuthority
       ? { groups: parsed.groups, diagnostics: parsed.diagnostics,
           ...(parsed.appointmentStatusProjection ? { appointmentStatusProjection: parsed.appointmentStatusProjection } : {}) } : null,
+    manualArrivalDashboard,
     capturedAt: timestamp,
     audit,
   };
@@ -658,6 +679,7 @@ export async function syncMarketingDataSource(
     let treatmentMetrics: TreatmentPerformanceMetricUpsert[] = [];
     let diagnostics: LeadSheetPerformanceDiagnostics | null = null;
     let dashboardGroups: ParsedLeadSheetGroups | null = null;
+    let manualArrivalDashboard: ManualArrivalDashboardProjection | undefined;
     let capturedAt = startedAt;
     if (dataset === "daily_spend") {
       metrics = await collectDailySpendMetrics(
@@ -683,6 +705,7 @@ export async function syncMarketingDataSource(
       treatmentMetrics = leadFunnel.treatmentMetrics;
       diagnostics = leadFunnel.diagnostics;
       dashboardGroups = leadFunnel.dashboardGroups;
+      manualArrivalDashboard = leadFunnel.manualArrivalDashboard;
       capturedAt = leadFunnel.capturedAt;
     }
     trace.phase = "daily_metrics";
@@ -700,6 +723,7 @@ export async function syncMarketingDataSource(
       await publishLeadDashboardSnapshot({
         dataSourceId: source.id, runId: audit.runId, configuration, brands,
         startedAt, completedAt, capturedAt, completedThroughDate: throughDate, parsed: dashboardGroups,
+        manualArrivalDashboard,
       });
     }
     trace.phase = "source_completion";
@@ -732,6 +756,10 @@ export async function syncMarketingDataSource(
           treatmentMetricRows: treatmentMetrics.length,
           throughDate,
           diagnostics,
+          ...(manualArrivalDashboard ? { manualArrivalDashboard: {
+            diagnostics: manualArrivalDashboard.diagnostics,
+            currentMonth: currentMonthArrivalTotals(manualArrivalDashboard, getHkMonthContext().today),
+          } } : {}),
           auditRunId: audit?.runId ?? null,
           auditStatus: audit?.status ?? null,
           auditOpenAlerts: audit?.openAlerts ?? 0,

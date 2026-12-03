@@ -447,8 +447,9 @@ export function LeadDashboardPanel({
           <strong>計算及資料來源</strong>
           <p>
             Lead 按 Created At；Book 包括已預約、已到店及 no show，按最後更新日期；
-            Show／No Show 跟到店紀錄；Show 按確認到店日期；No Show 按預約日期。每個 Account＋電話尾 8 位只計一次，各指標取符合狀態嘅最早有效日期；
-            缺日期唔會借用其他欄位或事件紀錄。品牌及療程沿用首次 Lead 資料。跟進狀態保留 Lead／Book 及待到店流程用途；Show／No Show 以到店紀錄為準。同期間比率唔係固定 cohort。
+            2026 年 12 月起，Show、No Show 同本月未 Show 按「到店紀錄」嘅結果計算，每個預約時段計一次。
+            Show 優先用到店日期，留空時用預約日期。No Show 同待到店用預約日期。
+            2026 年 11 月或之前沿用已核實嘅預約紀錄。同期間比率以所選日期範圍計算。
           </p>
           <p>
             廣告費、CPL、CPBook 同 CPShow 會按所選範圍先加總再計算；

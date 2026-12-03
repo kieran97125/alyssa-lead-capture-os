@@ -13,13 +13,13 @@ const mocks = {
 };
 function load(path) {
   if (modules.has(path)) return modules.get(path).exports;
-  const module = { exports: {} }; modules.set(path, module);
+  const loaded = { exports: {} }; modules.set(path, loaded);
   const compiled = ts.transpileModule(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }, fileName: path,
   });
   new Function("require", "module", "exports", compiled.outputText)(
-    name => Object.hasOwn(mocks, name) ? mocks[name] : name.startsWith("@/") ? load(`src/${name.slice(2)}.ts`) : nativeRequire(name), module, module.exports);
-  return module.exports;
+    name => Object.hasOwn(mocks, name) ? mocks[name] : name.startsWith("@/") ? load(`src/${name.slice(2)}.ts`) : nativeRequire(name), loaded, loaded.exports);
+  return loaded.exports;
 }
 const table = load("src/lib/integrations/googleSheetsLeadTable.ts");
 const arrival = load("src/lib/marketing/leadArrivalOutcomeAuthority.ts");
@@ -34,6 +34,15 @@ const fixture = { valueRanges: [
   { values: [pending.PENDING_REGISTRY_HEADERS] },
 ] };
 const expectedRanges = ["'lead'!A1:Y1", "'lead'!A2:Y30000", "'_funnel_metrics'!A1:L30000", "'_metric_identity_bridge'!A1:H30000", "'_appointment_registry'!A1:AA30000"];
+const arrivalRanges = ["A7:B", "E7:H", "K7:K", "N7:O", "W7:W", "AI7:AI"].map(range => `'到店紀錄'!${range}`);
+const arrivalColumns = [
+  [["品牌", "電話"], ["GOS Beauty", 10000001], ["GOS Beauty", "85210000002"]],
+  [["預約日期", "時間", "結果", "到店日期"], [46357, 0, "已到店"], [46364, 0.5, "待到店"]],
+  [["Account"], ["GOS Beauty"]],
+  [["療程", "分店"], ["Synthetic", "Synthetic branch"], ["Other"]],
+  [["Appointment ID"], ["synthetic-appointment"]],
+  [["療程分類"], ["Synthetic category"]],
+];
 const original = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, abortTimeout: AbortSignal.timeout };
 let now = 0, sequence = 0, timers = new Map(), calls = [], completeFetch, completeBody, mode;
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -126,9 +135,14 @@ try {
   assert.equal(report.error.reason, "managed_read_timeout");
   assert.deepEqual(report.error.counts, { timeoutMs: 60_000 }, "Explicit report reads share the complete-source budget");
 
-  async function segmented({ revisions = ["11", "11"], failGroup, status = 503, denyVersion = false, stall = false } = {}) {
+  async function segmented({ revisions = ["11", "11"], failGroup, status = 503, denyVersion = false, stall = false, arrivalHeaderRow, invalidArrivalHeader = false } = {}) {
     reset("segmented");
     const counts = new Map();
+    const allRanges = arrivalHeaderRow ? [...expectedRanges, ...arrivalRanges] : expectedRanges;
+    const valueRanges = [...fixture.valueRanges, ...arrivalColumns.map((column, index) => ({ values: [
+      ...(arrivalHeaderRow === 8 ? [[]] : []),
+      ...(invalidArrivalHeader && index === 0 ? [["品牌", "電話（其他用途）"], ...column.slice(1)] : column),
+    ] }))];
     let versionReads = 0;
     globalThis.fetch = async (url, init) => {
       const request = new URL(url);
@@ -146,12 +160,12 @@ try {
         return { ok: false, status };
       }
       return { ok: true, json: async () => ({ valueRanges: ranges.map(range => {
-        const index = expectedRanges.indexOf(range);
-        assert.notEqual(index, -1, "Original range coverage must be exact");
-        return structuredClone(fixture.valueRanges[index]);
+        const index = allRanges.indexOf(range);
+        assert.notEqual(index, -1, "Managed range coverage must be exact");
+        return structuredClone(valueRanges[index]);
       }) }) };
     };
-    const run = observed(table.readLiveLeadTable(config, { versionedSegments: true }));
+    const run = observed(table.readLiveLeadTable(config, { versionedSegments: true, includeManualArrivalDashboard: Boolean(arrivalHeaderRow) }));
     await flush();
     if (stall) await advance(30_000);
     if (failGroup && (status === 503 || stall)) await advance(1_000);
@@ -178,6 +192,28 @@ try {
   assert.equal(forbidden.run.state, "rejected");
   assert.equal(forbidden.counts.get(expectedRanges[2]), 1);
   assert.equal(forbidden.versionReads, 1);
+
+  for (const headerRow of [7, 8]) {
+    const captured = await segmented({ arrivalHeaderRow: headerRow });
+    assert.equal(captured.run.state, "resolved");
+    assert.equal(captured.versionReads, 2);
+    assert.equal(captured.counts.get(arrivalRanges.join("|")), 1);
+    assert.deepEqual(captured.run.value.manualArrivalDashboard, {
+      headers: arrivalColumns.flatMap(column => column[0]),
+      rows: [
+        ["GOS Beauty", 10000001, 46357, 0, "已到店", "", "GOS Beauty", "Synthetic", "Synthetic branch", "synthetic-appointment", "Synthetic category"],
+        ["GOS Beauty", "85210000002", 46364, 0.5, "待到店", "", "", "Other", "", "", ""],
+      ],
+      headerRow,
+    });
+  }
+  const movedArrivalColumn = await segmented({ arrivalHeaderRow: 8, invalidArrivalHeader: true });
+  assert.equal(movedArrivalColumn.run.error.reason, "source_headers");
+  const editedArrivalSheet = await segmented({ arrivalHeaderRow: 8, revisions: ["11", "12"] });
+  assert.equal(editedArrivalSheet.run.error.counts.versionChanged, 1);
+  const arrivalWithoutDriveVersion = await segmented({ arrivalHeaderRow: 8, denyVersion: true });
+  assert.equal(arrivalWithoutDriveVersion.run.value.manualArrivalDashboard.headerRow, 8);
+  assert.equal(arrivalWithoutDriveVersion.counts.get([...expectedRanges, ...arrivalRanges].join("|")), 1);
 
   // Synthetic size evidence only: compressed compact JSON has identical data.
   const repeated = { valueRanges: [{ values: Array.from({ length: 1000 }, () => rows[0]) }] };

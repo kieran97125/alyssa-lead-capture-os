@@ -12,6 +12,8 @@ import {
 import {
   buildLeadDashboardTrend,
   buildLeadDashboardModel,
+  MANUAL_ARRIVAL_DASHBOARD_START,
+  projectDashboardAttendance,
   type LeadDashboardFilters,
   type LeadDashboardModel,
 } from "@/lib/marketing/leadDashboardMath";
@@ -388,6 +390,7 @@ export async function getLeadDashboardSnapshot(
       dataSourceId: source.id, configuration: source.configuration, brands,
       lastSuccessAt: source.last_success_at,
     });
+    const dashboardGroups = projectDashboardAttendance(parsed.groups, parsed.manualArrivalDashboard?.facts);
     const accountBrandIds = new Set(
       brandIdsForLeadAccount(visibleBrands, filters.accountId, "permission")
     );
@@ -404,7 +407,7 @@ export async function getLeadDashboardSnapshot(
       ])
     );
     const model = buildLeadDashboardModel({
-      groups: parsed.groups,
+      groups: dashboardGroups,
       brands,
       filters,
       allowedBrandIds,
@@ -447,6 +450,9 @@ export async function getLeadDashboardSnapshot(
     if (source.status === "syncing") warnings.push("Lead Sheet 更新進行中，以下顯示最近一次已發布嘅資料。");
     if (source.status === "error") warnings.push("最新一輪 Lead Sheet 更新未完成，以下顯示最近一次已發布嘅資料。");
     if (parsed.rowAuditDeferred) warnings.push("Lead 數據已更新，詳細行記錄留待下次同步保存。");
+    if (!parsed.manualArrivalDashboard && filters.endDate >= MANUAL_ARRIVAL_DASHBOARD_START) {
+      warnings.push("到店紀錄會喺下一次成功同步後更新，而家顯示上一版已發布數字。");
+    }
     const pendingRegistrationRows = parsed.diagnostics.bookingRegistrationPendingRows ?? 0;
     if (pendingRegistrationRows > 0) {
       warnings.push(`${pendingRegistrationRows} 行預約身份待登記。相關 Lead 仍有計入，未核實嘅預約暫未計入。`);
@@ -479,7 +485,7 @@ export async function getLeadDashboardSnapshot(
       loadedAt: parsed.loadedAt,
       brandColors,
       trendSeries: buildLeadDashboardTrend({
-        groups: parsed.groups,
+        groups: dashboardGroups,
         filters,
         brands: visibleBrands,
         brandColors,

@@ -8,6 +8,7 @@ import {
   type LeadSheetGroupRow,
   type SheetBrandReference,
 } from "@/lib/marketing/googleSheetsMetricParser";
+import type { ManualArrivalDashboardFact } from "@/lib/marketing/manualArrivalDashboard";
 import {
   annotationMatchesTreatment,
   type OperationalAnnotation,
@@ -93,6 +94,76 @@ export type LeadDashboardModel = {
   outstandingMonthStart: string;
   outstandingMonthEnd: string;
 };
+
+export const MANUAL_ARRIVAL_DASHBOARD_START = "2026-12-01";
+const ATTENDANCE_GROUP_PREFIX = "attendance:";
+
+export function projectDashboardAttendance(
+  groups: LeadSheetLeadGroup[],
+  facts: ManualArrivalDashboardFact[] | undefined
+): LeadSheetLeadGroup[] {
+  if (!facts) return groups;
+  const prior = (date: string | null) => date && date < MANUAL_ARRIVAL_DASHBOARD_START;
+  const groupsByKey = new Map(groups.map(group => [group.key, group]));
+  const historical = groups.map(group => {
+    const pending = leadGroupCurrentBookedRow(group);
+    const keepPending = prior(pending?.appointmentDate ?? null);
+    return {
+      ...group,
+      showDate: prior(group.showDate) ? group.showDate : null,
+      noShowDate: prior(group.noShowDate) ? group.noShowDate : null,
+      pendingAppointment: keepPending ? group.pendingAppointment : null,
+      pendingRowNumber: keepPending ? group.pendingRowNumber : null,
+    };
+  });
+  const attendance = facts.filter(fact => fact.eventDate >= MANUAL_ARRIVAL_DASHBOARD_START).map(fact => {
+    const matched = fact.leadKey ? groupsByKey.get(fact.leadKey) : undefined;
+    const currentStatus = fact.status === "pending" ? "booked" : fact.status;
+    const isPending = fact.status === "pending";
+    return {
+      key: ATTENDANCE_GROUP_PREFIX + fact.key,
+      accountId: fact.accountId,
+      accountLabel: fact.accountLabel,
+      brandId: fact.brandId,
+      brandLabel: fact.brandLabel,
+      treatmentLabel: fact.treatmentLabel,
+      sourceLabel: matched?.sourceLabel ?? "未標記來源",
+      campaignLabel: matched?.campaignLabel ?? "未標記 Campaign",
+      branchLabel: fact.branchLabel,
+      firstTouchDate: null,
+      usesStageDateContract: true,
+      usesEventLedger: false,
+      currentStatus,
+      currentEventDate: fact.eventDate,
+      currentRowNumber: fact.rowNumber,
+      bookDate: null,
+      bookDateSource: null,
+      bookDimensions: null,
+      showDate: fact.status === "show" ? fact.eventDate : null,
+      noShowDate: fact.status === "no_show" ? fact.eventDate : null,
+      pendingRowNumber: isPending ? fact.rowNumber : null,
+      pendingAppointment: isPending ? {
+        rowNumber: fact.rowNumber,
+        appointmentDate: fact.eventDate,
+        brandId: fact.brandId,
+        brandLabel: fact.brandLabel,
+        treatmentLabel: fact.treatmentLabel,
+      } : null,
+      rows: [{
+        rowNumber: fact.rowNumber,
+        createdAt: matched?.rows[0]?.createdAt ?? null,
+        createdDate: matched?.firstTouchDate ?? null,
+        status: currentStatus,
+        appointmentDate: fact.appointmentDate,
+        appointmentTime: fact.appointmentTime,
+        confirmationDate: fact.status === "show" ? fact.eventDate : null,
+        branchLabel: fact.branchLabel,
+        csRemark: "",
+      }],
+    } satisfies LeadSheetLeadGroup;
+  });
+  return [...historical, ...attendance];
+}
 
 function dashboardDates(startDate: string, endDate: string) {
   const dates: string[] = [];
@@ -545,7 +616,7 @@ function buildBaseLeadDashboardModel(input: {
         brandLabel: group.brandLabel,
         branchLabel: row.branchLabel,
         treatmentLabel: group.treatmentLabel,
-        statusLabel: "已預約",
+        statusLabel: group.key.startsWith(ATTENDANCE_GROUP_PREFIX) ? "待到店" : "已預約",
         sourceLabel: group.sourceLabel,
         campaignLabel: group.campaignLabel,
         createdAt: formatCreatedAt(group.rows[0]),
