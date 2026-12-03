@@ -189,6 +189,9 @@ async function verifyRealSnapshotStore() {
           return 0;
         });
         if (maximum !== undefined) matching = matching.slice(0, maximum);
+        if (state.changeWatermarkAfterLeadRead && table === "lead_sheet_audit_runs" && matching[0]?.id === "good-run") {
+          state.source.last_success_at = "2026-10-06T08:20:00.000Z";
+        }
         if (payload) {
           assert.equal(table, "lead_sheet_audit_runs", "Publication must not overwrite source records");
           state.writeAttempts++;
@@ -399,6 +402,53 @@ async function verifyRealSnapshotStore() {
     assert.equal(published.rowAuditDeferred, true);
     await assert.rejects(realStore.publishLeadDashboardSnapshot(publishInput), safeUnavailable, "An already published run must not be overwritten");
     assert.equal(state.writeAttempts, 1);
+
+    const arrivalOnlyInput = { ...context, runId: "arrival-only-run", startedAt: "2026-10-06T08:22:00.000Z",
+      capturedAt: "2026-10-06T08:23:00.000Z", completedAt: "2026-10-06T08:24:00.000Z",
+      arrivalOnly: { lastSuccessAt: "2026-10-06T08:12:00+00:00" }, manualArrivalDashboard };
+    const prepareArrivalOnly = () => {
+      resetStore();
+      state.source.status = "syncing";
+      state.source.last_sync_at = arrivalOnlyInput.startedAt;
+      state.source.last_success_at = "2026-10-06T08:12:00+00:00";
+      state.runs = [makeRun("good-run", {}, payloadFor({ completedThroughDate: "2026-10-05" }))];
+      state.runs.push({ id: arrivalOnlyInput.runId, data_source_id: context.dataSourceId, status: "failed",
+        started_at: arrivalOnlyInput.startedAt, completed_at: arrivalOnlyInput.completedAt,
+        summary_json: { dashboardPublicationOnly: true, auditMetadata: "preserve-this" } });
+    };
+    for (const change of [
+      () => { state.source.last_success_at = "2026-10-06T08:21:00.000Z"; },
+      () => { state.changeWatermarkAfterLeadRead = true; },
+      () => { state.source.last_sync_at = "2026-10-06T08:20:00.000Z"; },
+      () => { state.runs[1].status = "completed"; },
+      () => { delete state.runs[1].summary_json.dashboardPublicationOnly; },
+      () => { state.runs[0].summary_json.leadDashboardSnapshot.ciphertext = "not-a-valid-base"; },
+    ]) {
+      prepareArrivalOnly();
+      change();
+      await assert.rejects(realStore.publishLeadDashboardSnapshot(arrivalOnlyInput), safeUnavailable);
+      assert.equal(state.writeAttempts, 0);
+      assert.equal(state.runs[1].summary_json.leadDashboardSnapshot, undefined);
+    }
+    prepareArrivalOnly();
+    const priorSource = structuredClone(state.source);
+    const priorRun = structuredClone(state.runs[0]);
+    await realStore.publishLeadDashboardSnapshot(arrivalOnlyInput);
+    assert.deepEqual(state.source, priorSource, "Attendance publication must retain the verified Lead watermark");
+    assert.deepEqual(state.runs[0], priorRun, "Attendance publication cannot overwrite the prior Lead audit envelope");
+    const attendanceEnvelope = state.runs[1].summary_json.leadDashboardSnapshot;
+    assert.equal(attendanceEnvelope.sourceCompletedAt, savedAt);
+    assert.equal(attendanceEnvelope.manualArrivalProjectionVersion, "attendance-tab-v2");
+    assert.equal(state.runs[1].summary_json.auditMetadata, "preserve-this");
+    const refreshedAttendance = await read();
+    assert.deepEqual(refreshedAttendance.groups, parsed.groups);
+    assert.deepEqual(refreshedAttendance.manualArrivalDashboard, manualArrivalDashboard);
+    assert.equal(refreshedAttendance.loadedAt, savedAt, "Attendance publication retains the base Lead display time");
+    assert.equal(refreshedAttendance.capturedAt, payloadFor().capturedAt);
+    assert.equal(refreshedAttendance.completedThroughDate, "2026-10-05");
+    assert.equal(refreshedAttendance.rowAuditDeferred, false, "Attendance-only runs do not imply a deferred Lead row audit");
+    attendanceEnvelope.manualArrivalProjectionVersion = "attendance-tab-v1";
+    await assert.rejects(read(), safeUnavailable, "An attendance-only envelope requires the verified current attendance version");
     console.log("PASS: real saved store encryption, context/AAD binding, accepted-run selection, malformed payloads, missing-A Lead, lock/config/quarantine/CAS failures and one-time atomic publication");
   } finally {
     mocks["@/lib/supabase/admin"] = previousAdmin;

@@ -8,7 +8,10 @@ import ts from "typescript";
 const nativeRequire = createRequire(import.meta.url), modules = new Map();
 const mocks = {
   "server-only": {},
-  "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async () => "synthetic-token" },
+  "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async options => {
+    oauthReads.push(options);
+    return "synthetic-token";
+  } },
   "@/lib/integrations/metaLeadFormSheetNormalizer": {},
 };
 function load(path) {
@@ -43,12 +46,16 @@ const arrivalColumns = [
   [["Appointment ID"], ["synthetic-appointment"]],
   [["療程分類"], ["Synthetic category"]],
 ];
+const arrivalValueRanges = (headerRow, invalidHeader = false) => arrivalColumns.map((column, index) => ({ values: [
+  ...(headerRow === 8 ? [[]] : []),
+  ...(invalidHeader && index === 0 ? [["品牌", "電話（其他用途）"], ...column.slice(1)] : column),
+] }));
 const original = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, abortTimeout: AbortSignal.timeout };
-let now = 0, sequence = 0, timers = new Map(), calls = [], completeFetch, completeBody, mode;
+let now = 0, sequence = 0, timers = new Map(), calls = [], oauthReads = [], completeFetch, completeBody, mode;
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function reset(nextMode) {
   assert.equal(timers.size, 0, "Every prior deadline must be released");
-  now = 0; calls = []; completeFetch = completeBody = undefined; mode = nextMode;
+  now = 0; calls = []; oauthReads = []; completeFetch = completeBody = undefined; mode = nextMode;
 }
 async function advance(milliseconds) {
   now += milliseconds;
@@ -135,14 +142,40 @@ try {
   assert.equal(report.error.reason, "managed_read_timeout");
   assert.deepEqual(report.error.counts, { timeoutMs: 60_000 }, "Explicit report reads share the complete-source budget");
 
+  reset("body-stall");
+  const attendanceOnlyTimeout = observed(table.readLiveManualArrivalDashboardTable(config)); await flush();
+  await advance(59_999);
+  assert.equal(attendanceOnlyTimeout.state, "pending");
+  await advance(1); await attendanceOnlyTimeout.done;
+  assert.equal(attendanceOnlyTimeout.error.reason, "managed_read_timeout");
+  assert.equal(calls[0].init.signal.aborted, true, "Attendance-only sync also bounds response-body time");
+
+  reset("attendance-only");
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), init });
+    return { ok: true, json: async () => ({ valueRanges: arrivalValueRanges(8) }) };
+  };
+  for (const changed of [{ sourceProfile: "legacy" }, { tabName: "Other Sheet" }, { headerRow: 2 }, { maxRows: 29999 }]) {
+    await assert.rejects(table.readLiveManualArrivalDashboardTable({ ...config, ...changed }), error => error.reason === "managed_configuration");
+  }
+  assert.equal(calls.length, 0);
+  assert.equal(oauthReads.length, 0);
+  const attendanceOnly = await table.readLiveManualArrivalDashboardTable(config);
+  assert.equal(calls.length, 1, "Attendance-only refresh performs a single Sheets request");
+  assert.deepEqual(calls[0].url.searchParams.getAll("ranges"), arrivalRanges);
+  assert.equal(calls[0].init.method ?? "GET", "GET");
+  assert.equal(oauthReads[0].recordHealth, false);
+  assert.equal(attendanceOnly.headerRow, 8);
+  assert.deepEqual(attendanceOnly.rows.map(row => row[4]), ["已到店", "待到店"]);
+  assert.ok(Number.isFinite(Date.parse(attendanceOnly.readAt)));
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ valueRanges: arrivalValueRanges(8).slice(0, -1) }) });
+  await assert.rejects(table.readLiveManualArrivalDashboardTable(config), error => error.reason === "managed_response");
+
   async function segmented({ revisions = ["11", "11"], failGroup, status = 503, denyVersion = false, stall = false, arrivalHeaderRow, invalidArrivalHeader = false } = {}) {
     reset("segmented");
     const counts = new Map();
     const allRanges = arrivalHeaderRow ? [...expectedRanges, ...arrivalRanges] : expectedRanges;
-    const valueRanges = [...fixture.valueRanges, ...arrivalColumns.map((column, index) => ({ values: [
-      ...(arrivalHeaderRow === 8 ? [[]] : []),
-      ...(invalidArrivalHeader && index === 0 ? [["品牌", "電話（其他用途）"], ...column.slice(1)] : column),
-    ] }))];
+    const valueRanges = [...fixture.valueRanges, ...arrivalValueRanges(arrivalHeaderRow, invalidArrivalHeader)];
     let versionReads = 0;
     globalThis.fetch = async (url, init) => {
       const request = new URL(url);

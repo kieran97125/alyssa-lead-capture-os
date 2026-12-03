@@ -58,6 +58,7 @@ function database() {
             assert.equal(staged.length, 1, "Publishing must finish before releasing the sync lease");
             assert.ok(filters.some(([kind, field, value]) => kind === "eq" && field === "status" && value === "syncing"));
             assert.ok(filters.some(([kind, field, value]) => kind === "eq" && field === "last_sync_at" && value === staged[0].startedAt));
+            if (mode === "attendance-only") assert.equal(values.last_success_at, undefined, "Attendance-only refresh must preserve the Lead watermark");
             published.push(staged[0]);
             lastGood = staged[0];
           }
@@ -84,6 +85,10 @@ const mocks = {
   "@/lib/supabase/admin": { createSupabaseAdminClient: database },
   "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async () => { throw new Error("Unexpected OAuth outside mocked table"); } },
   "@/lib/integrations/googleSheetsLeadTable": {
+    readLiveManualArrivalDashboardTable: async () => {
+      events.push("google-arrival-read");
+      return { ...manualArrivalDashboard, readAt: "2026-12-03T03:00:00.000Z" };
+    },
     readLiveLeadTable: async (_configuration, options) => {
       assert.equal(options.includeManualArrivalDashboard, true);
       events.push("google-read");
@@ -115,10 +120,16 @@ const mocks = {
   },
   "@/lib/marketing/leadDashboardSnapshotStore": {
     hasPublishedManualArrivalDashboard: (...args) => load("src/lib/marketing/leadDashboardSnapshotStore.ts").hasPublishedManualArrivalDashboard(...args),
+    readPublishedLeadDashboardSnapshot: async input => {
+      assert.equal(input.lastSuccessAt, existingWatermark);
+      return { groups: [] };
+    },
     publishLeadDashboardSnapshot: async (input) => {
       events.push("publish");
-      assert.ok(events.indexOf("daily") < events.indexOf("publish"));
-      assert.ok(events.indexOf("delete-stale-analysis") < events.indexOf("publish"));
+      if (!input.arrivalOnly) {
+        assert.ok(events.indexOf("daily") < events.indexOf("publish"));
+        assert.ok(events.indexOf("delete-stale-analysis") < events.indexOf("publish"));
+      }
       assert.ok(!events.includes("source:connected"), "A second refresh cannot claim before staging completes");
       if (mode === "fail-publication") throw new Error("Synthetic publication failure");
       staged.push(input);
@@ -235,6 +246,15 @@ assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok, "The earlier 
 assert.ok(claimFilters.some(([kind, key, value]) => kind === "eq" && key === "last_success_at" && value === existingWatermark));
 assert.deepEqual(normalizationWriteBack, [false], "The authorized bootstrap never writes to the Google source");
 assert.equal(published.length, 1);
+
+reset("attendance-only");
+bootstrapSources = [{ ...bootstrapSource, last_error_summary: "Google Sheet 讀取逾時，今次更新未完成。" }];
+assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok);
+assert.deepEqual(events, ["claim", "google-arrival-read", "audit-deferred", "publish", "source:warning", "sync-log"]);
+assert.deepEqual(published[0].arrivalOnly, { lastSuccessAt: existingWatermark });
+assert.equal(published[0].manualArrivalDashboard.facts.length, 2);
+assert.equal(reads, 0);
+assert.deepEqual(normalizationWriteBack, []);
 
 reset("bootstrap-lease-race");
 bootstrapSources = [bootstrapSource];
