@@ -205,6 +205,11 @@ async function verifyRealSnapshotStore() {
   try {
     const realStore = load("src/lib/marketing/leadDashboardSnapshotStore.ts");
     const encryption = load("src/lib/marketing/leadSheetAudit.ts");
+    const { parseManualArrivalDashboard } = load("src/lib/marketing/manualArrivalDashboard.ts");
+    const manualArrivalDashboard = parseManualArrivalDashboard({ brands, headerRow: 8,
+      headers: ["品牌", "電話", "預約日期", "時間", "結果", "到店日期"],
+      rows: [["GOS Beauty", 10000001, "2026-12-01", "17:15", "已到店", ""]],
+    });
     const context = { dataSourceId: "synthetic-source", configuration, brands };
     const version = realStore.LEAD_DASHBOARD_SNAPSHOT_VERSION;
     const payloadFor = (changes = {}) => ({ version, fingerprint: realStore.leadDashboardSnapshotFingerprint(context),
@@ -345,7 +350,7 @@ async function verifyRealSnapshotStore() {
 
     const publishInput = { ...context, runId: "new-run", startedAt: "2026-10-06T08:11:00.000Z",
       completedAt: "2026-10-06T08:16:00.000Z", completedThroughDate: "2026-10-05",
-      capturedAt: "2026-10-06T08:11:00.000Z", parsed };
+      capturedAt: "2026-10-06T08:11:00.000Z", parsed, manualArrivalDashboard };
     const preparePublication = () => {
       resetStore();
       state.source.status = "syncing";
@@ -387,6 +392,7 @@ async function verifyRealSnapshotStore() {
     state.source.last_success_at = "2026-10-06T08:16:00+00:00";
     const published = await read();
     assert.deepEqual(published.groups, parsed.groups);
+    assert.deepEqual(published.manualArrivalDashboard, manualArrivalDashboard);
     assert.equal(published.loadedAt, state.runs[1].summary_json.leadDashboardSnapshot.publishedAt);
     assert.equal(published.capturedAt, publishInput.capturedAt);
     assert.equal(published.completedThroughDate, publishInput.completedThroughDate);

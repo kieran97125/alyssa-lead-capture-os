@@ -34,6 +34,17 @@ const OPERATIONAL_LAST_COLUMN = "Y";
 const META_RAW_TAIL_LAST_COLUMN = "BN";
 const FUNNEL_EVENT_LEDGER_SHEET_NAME = "_funnel_events";
 const FUNNEL_EVENT_LEDGER_LAST_COLUMN = "P";
+const MANAGED_LEAD_RANGE_COUNT = 5;
+// The native arrival layout governs these columns. Read only the fields the
+// Dashboard needs, without fetching staff remarks, customer names or revenue.
+const MANUAL_ARRIVAL_RANGES = [
+  { range: "A7:B", headers: ["品牌", "電話"] },
+  { range: "E7:H", headers: ["預約日期", "時間", "結果", "到店日期"] },
+  { range: "K7:K", headers: ["Account"] },
+  { range: "N7:O", headers: ["療程", "分店"] },
+  { range: "W7:W", headers: ["Appointment ID"] },
+  { range: "AI7:AI", headers: ["療程分類"] },
+] as const;
 
 type GoogleValueRange = {
   values?: unknown[][];
@@ -55,6 +66,7 @@ export type LiveLeadTable = {
   headerRow: number;
   arrivalOutcomeAuthority?: LeadArrivalOutcomeAuthority;
   pendingAppointmentAuthority?: LeadPendingAppointmentAuthority;
+  manualArrivalDashboard?: { headers: unknown[]; rows: unknown[][]; headerRow: number };
 };
 
 export type NormalizedLiveLeadTable = LiveLeadTable & {
@@ -432,6 +444,7 @@ export async function normalizeMetaLeadRowsInLiveTable(input: {
     headerRow: input.liveTable.headerRow,
     arrivalOutcomeAuthority: input.liveTable.arrivalOutcomeAuthority,
     pendingAppointmentAuthority: input.liveTable.pendingAppointmentAuthority,
+    ...(input.liveTable.manualArrivalDashboard ? { manualArrivalDashboard: input.liveTable.manualArrivalDashboard } : {}),
     normalizedMetaLeadRows: normalized.rewrites.length,
     normalizationWriteBackOk,
   };
@@ -481,7 +494,9 @@ async function readVersionedSegments(accessToken: string, id: string, ranges: st
 
   // Keep the lead header and its data together. Limit Sheets traffic to two
   // concurrent requests, with only the affected tab retried after a transient error.
-  const groups = [ranges.slice(0, 2), ...ranges.slice(2).map(range => [range])];
+  const groups = [ranges.slice(0, 2), ...ranges.slice(2, MANAGED_LEAD_RANGE_COUNT).map(range => [range])];
+  const arrivalRanges = ranges.slice(MANAGED_LEAD_RANGE_COUNT);
+  if (arrivalRanges.length > 0) groups.push(arrivalRanges);
   const completed: GoogleValueRange[][] = [];
   const stop = new AbortController();
   const active = AbortSignal.any([signal, stop.signal]);
@@ -522,9 +537,29 @@ async function readVersionedSegments(accessToken: string, id: string, ranges: st
   }
 }
 
+function readManualArrivalDashboard(valueRanges: GoogleValueRange[]): NonNullable<LiveLeadTable["manualArrivalDashboard"]> {
+  const columns = valueRanges.map(range => range.values ?? []);
+  const headerOffsets = [0, 1].filter(offset => MANUAL_ARRIVAL_RANGES.every(({ headers }, index) =>
+    headers.every((header, column) => columns[index]?.[offset]?.[column] === header)
+  ));
+  if (headerOffsets.length !== 1) {
+    throw new LeadSheetSyncError("source_headers", {}, "到店紀錄欄位未能核實，今次未有發布新數據。");
+  }
+  const headerOffset = headerOffsets[0];
+  const rowCount = Math.max(...columns.map(rows => rows.length)) - headerOffset - 1;
+  if (rowCount > MAX_LEAD_ROWS) throw arrivalOutcomeAuthorityError("managed_response");
+  return {
+    headers: MANUAL_ARRIVAL_RANGES.flatMap(({ headers }) => [...headers]),
+    rows: Array.from({ length: rowCount }, (_, row) => MANUAL_ARRIVAL_RANGES.flatMap(({ headers }, index) =>
+      headers.map((_, column) => columns[index][row + headerOffset + 1]?.[column] ?? "")
+    )),
+    headerRow: 7 + headerOffset,
+  };
+}
+
 export async function readLiveLeadTable(
   configuration: LeadTableSourceConfiguration,
-  options: { readOnly?: boolean; signal?: AbortSignal; versionedSegments?: boolean } = {}
+  options: { readOnly?: boolean; signal?: AbortSignal; versionedSegments?: boolean; includeManualArrivalDashboard?: boolean } = {}
 ): Promise<LiveLeadTable> {
   // The dashboard's deadline covers the whole provider read, including token
   // refresh. Explicit sync callers retain their existing health/write policy.
@@ -555,10 +590,12 @@ export async function readLiveLeadTable(
     if (managed && (configuration.headerRow !== 1 || sourceTabName !== "lead" || configuration.maxRows !== 30_000)) {
       throw arrivalOutcomeAuthorityError("managed_configuration");
     }
+    const includeManualArrival = managed && options.includeManualArrivalDashboard;
     const ranges = [
       `${quoteSheetName(sourceTabName)}!A${headerRow}:${lastColumn}${headerRow}`,
       `${quoteSheetName(sourceTabName)}!A${headerRow + 1}:${lastColumn}${maxRows}`,
       ...(managed ? ["'_funnel_metrics'!A1:L30000", "'_metric_identity_bridge'!A1:H30000", "'_appointment_registry'!A1:AA30000"] : []),
+      ...(includeManualArrival ? MANUAL_ARRIVAL_RANGES.map(({ range }) => `${quoteSheetName("到店紀錄")}!${range}`) : []),
     ];
     const read = (readSignal?: AbortSignal) => batchGetValues({
       accessToken,
@@ -585,7 +622,7 @@ export async function readLiveLeadTable(
       throw error;
     }
     signal?.throwIfAborted();
-    if (managed && (!response || !Array.isArray(response.valueRanges) || response.valueRanges.length !== 5 ||
+    if (managed && (!response || !Array.isArray(response.valueRanges) || response.valueRanges.length !== ranges.length ||
         response.valueRanges.some((range) => !range || !Array.isArray(range.values) || !range.values.every(Array.isArray)))) {
       throw arrivalOutcomeAuthorityError("managed_response");
     }
@@ -598,6 +635,7 @@ export async function readLiveLeadTable(
     return { headers, rows, headerRow, ...(managed ? {
       arrivalOutcomeAuthority: parseLeadArrivalOutcomeAuthority(response.valueRanges?.[2]?.values),
       pendingAppointmentAuthority: parseLeadPendingAppointmentAuthority(response.valueRanges?.[3]?.values, response.valueRanges?.[4]?.values),
+      ...(includeManualArrival ? { manualArrivalDashboard: readManualArrivalDashboard(response.valueRanges!.slice(MANAGED_LEAD_RANGE_COUNT)) } : {}),
     } : {}) };
   } catch (error) {
     if (signal?.aborted) {

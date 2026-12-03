@@ -70,17 +70,21 @@ function database() {
 }
 const headers = ["最後更新日期", "Created At", "跟進狀態", "品牌", "Account", "電話", "預約日期", "確認到店日期", "療程項目", "CS Remark"];
 const rows = [["2026-10-02", "2026-10-01", "no show", "GOS Beauty", "GOS Beauty", "10000001", "2026-10-03", "", "Synthetic treatment", "Synthetic private remark"]];
+const manualArrivalDashboard = { headerRow: 8, headers: ["品牌", "電話", "預約日期", "時間", "結果", "到店日期"],
+  rows: [["GOS Beauty", 10000001, "2026-12-01", "17:15", "已到店", ""], ["GOS Beauty", "85210000002", "2026-12-08", "13:00", "待到店", ""]] };
 const mocks = {
   "server-only": {},
   "@/lib/supabase/admin": { createSupabaseAdminClient: database },
   "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async () => { throw new Error("Unexpected OAuth outside mocked table"); } },
   "@/lib/integrations/googleSheetsLeadTable": {
-    readLiveLeadTable: async () => {
+    readLiveLeadTable: async (_configuration, options) => {
+      assert.equal(options.includeManualArrivalDashboard, true);
       events.push("google-read");
       reads++;
       if (mode === "timeout-always" || mode === "timeout-once" && reads === 1) throw authority.arrivalOutcomeAuthorityError("managed_read_timeout", { timeoutMs: 15000 });
       if (mode === "bad-config") throw authority.arrivalOutcomeAuthorityError("managed_configuration");
-      return { headers, rows, headerRow: 1, arrivalOutcomeAuthority: makeAuthority(mode === "bad-coverage" || mode === "transient-coverage" && reads === 1), pendingAppointmentAuthority: mode === "missing-pending" ? undefined : makePendingAuthority() };
+      return { headers, rows, headerRow: 1, manualArrivalDashboard,
+        arrivalOutcomeAuthority: makeAuthority(mode === "bad-coverage" || mode === "transient-coverage" && reads === 1), pendingAppointmentAuthority: mode === "missing-pending" ? undefined : makePendingAuthority() };
     },
     normalizeMetaLeadRowsInLiveTable: async ({ liveTable }) => ({ ...liveTable, normalizedMetaLeadRows: 0, normalizationWriteBackOk: true }),
   },
@@ -147,6 +151,9 @@ assert.equal(published[0].parsed.groups[0].bookDate, "2026-10-02");
 assert.equal(published[0].parsed.groups[0].showDate, "2026-10-04");
 assert.equal(published[0].parsed.groups[0].noShowDate, null, "Saved output must use registry authority, not the stale source no-show status");
 assert.equal(published[0].parsed.groups[0].rows[0].csRemark, "Synthetic private remark");
+assert.deepEqual(published[0].manualArrivalDashboard.facts.map(({ status, eventDate }) => [status, eventDate]), [
+  ["show", "2026-12-01"], ["pending", "2026-12-08"],
+]);
 for (const failure of ["missing-pending", "bad-coverage", "fail-snapshot", "fail-daily", "fail-analysis", "fail-source-completion", "fail-publication"]) {
   reset(failure);
   assert.equal((await sync.syncMarketingDataSource(source.id)).ok, false, failure);

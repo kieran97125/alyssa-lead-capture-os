@@ -7,7 +7,8 @@ import {
   encryptLeadDashboardPayload,
   type EncryptedLeadDashboardPayload,
 } from "@/lib/marketing/leadSheetAudit";
-import { leadAccountById } from "@/lib/marketing/leadAccountScope";
+import { brandIdsForLeadAccount, LEAD_ACCOUNTS, leadAccountById } from "@/lib/marketing/leadAccountScope";
+import type { ManualArrivalDashboardProjection } from "@/lib/marketing/manualArrivalDashboard";
 import type {
   ParsedLeadSheetGroups,
   SheetBrandReference,
@@ -27,6 +28,7 @@ export type PublishedLeadDashboardSnapshot = ParsedLeadSheetGroups & {
   capturedAt: string;
   completedThroughDate?: string;
   rowAuditDeferred: boolean;
+  manualArrivalDashboard?: ManualArrivalDashboardProjection;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -58,6 +60,34 @@ function timestamp(value: unknown): value is string {
 }
 function scalar(value: unknown): boolean {
   return value === undefined || value === null || typeof value === "string" || typeof value === "number" && Number.isFinite(value);
+}
+
+function validateManualArrivalDashboard(value: unknown, brands: SheetBrandReference[]): asserts value is ManualArrivalDashboardProjection {
+  const projection = record(value);
+  const diagnostics = record(projection?.diagnostics);
+  if (!Array.isArray(projection?.facts) || projection.facts.length > MAX_ROWS || !diagnostics) throw unavailable();
+  for (const key of ["unresolvedAccountRows", "unknownBrandRows", "invalidDateRows", "invalidTimeRows",
+    "missingIdentityRows", "duplicateRows", "conflictingRows", "fallbackShowDateRows"]) {
+    if (!Number.isSafeInteger(diagnostics[key]) || Number(diagnostics[key]) < 0 || Number(diagnostics[key]) > MAX_ROWS) throw unavailable();
+  }
+  const brandIds = new Map(LEAD_ACCOUNTS.map(({ id }) => [id, new Set(brandIdsForLeadAccount(brands, id, "permission"))]));
+  const keys = new Set<string>();
+  for (const item of projection.facts) {
+    const fact = record(item);
+    const account = leadAccountById(fact?.accountId);
+    if (!fact || !account || account.id !== fact.accountId || account.label !== fact.accountLabel ||
+        typeof fact.brandId !== "string" || !brandIds.get(account.id)?.has(fact.brandId) ||
+        typeof fact.key !== "string" || !/^[a-f0-9]{64}$/.test(fact.key) || keys.has(fact.key) ||
+        ![fact.brandLabel, fact.treatmentLabel, fact.branchLabel].every(label => typeof label === "string" && label.length <= 180) ||
+        (fact.leadKey !== undefined && (typeof fact.leadKey !== "string" ||
+          !fact.leadKey.startsWith(account.id + "|phone:") || !/^\d{8}$/.test(fact.leadKey.slice(account.id.length + 7)))) ||
+        !Number.isSafeInteger(fact.rowNumber) || Number(fact.rowNumber) < 8 || Number(fact.rowNumber) > MAX_ROWS + 8 ||
+        (typeof fact.appointmentTime !== "string" || !/^(?:(?:[01]\d|2[0-3]):[0-5]\d)?$/.test(fact.appointmentTime)) ||
+        typeof fact.eventDate !== "string" || !isoDate(fact.eventDate) || !isoDate(fact.appointmentDate) ||
+        !["show", "no_show", "pending"].includes(String(fact.status)) ||
+        !(fact.dateSource === "schedule" && fact.eventDate === fact.appointmentDate || fact.dateSource === "arrival" && fact.status === "show")) throw unavailable();
+    keys.add(fact.key);
+  }
 }
 
 // The encrypted payload is still untrusted input after decryption: reject old
@@ -184,6 +214,7 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
         payload.completedThroughDate !== undefined &&
           (typeof payload.completedThroughDate !== "string" || !isoDate(payload.completedThroughDate))) throw unavailable();
     validateLeadDashboardSavedGroups(payload.parsed, input.brands);
+    if (payload.manualArrivalDashboard !== undefined) validateManualArrivalDashboard(payload.manualArrivalDashboard, input.brands);
     const parsed = payload.parsed;
     // A producer release omitted the top-level marker but retained the verified
     // per-group status projection. Recover only complete, validated nonempty
@@ -195,6 +226,7 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
       loadedAt: envelope.publishedAt,
       capturedAt: payload.capturedAt,
       ...(typeof payload.completedThroughDate === "string" ? { completedThroughDate: payload.completedThroughDate } : {}),
+      ...(payload.manualArrivalDashboard !== undefined ? { manualArrivalDashboard: payload.manualArrivalDashboard } : {}),
       rowAuditDeferred };
   } catch {
     throw unavailable();
@@ -210,8 +242,10 @@ export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
   capturedAt: string;
   completedThroughDate: string;
   parsed: ParsedLeadSheetGroups;
+  manualArrivalDashboard?: ManualArrivalDashboardProjection;
 }): Promise<void> {
   validateLeadDashboardSavedGroups(input.parsed, input.brands);
+  if (input.manualArrivalDashboard !== undefined) validateManualArrivalDashboard(input.manualArrivalDashboard, input.brands);
   if (!timestamp(input.capturedAt) || !timestamp(input.completedAt) || !timestamp(input.startedAt) ||
       !isoDate(input.completedThroughDate) || Date.parse(input.completedAt) < Date.parse(input.startedAt)) throw unavailable();
   const supabase = createSupabaseAdminClient();
@@ -230,7 +264,8 @@ export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
   const publishedAt = new Date().toISOString();
   const plaintext = JSON.stringify({ version: LEAD_DASHBOARD_SNAPSHOT_VERSION,
     fingerprint: leadDashboardSnapshotFingerprint(input), capturedAt: input.capturedAt, publishedAt,
-    sourceCompletedAt: input.completedAt, completedThroughDate: input.completedThroughDate, parsed: input.parsed });
+    sourceCompletedAt: input.completedAt, completedThroughDate: input.completedThroughDate, parsed: input.parsed,
+    manualArrivalDashboard: input.manualArrivalDashboard });
   if (Buffer.byteLength(plaintext, "utf8") > MAX_SNAPSHOT_BYTES) throw unavailable();
   const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt, sourceCompletedAt: input.completedAt,
     ...encryptLeadDashboardPayload(plaintext, aad(input.dataSourceId, input.runId)) };
