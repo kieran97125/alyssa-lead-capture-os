@@ -648,7 +648,9 @@ function readRawManualArrivalTable(valueRanges: GoogleValueRange[]): NonNullable
       if (row.some((value, column) => column !== categoryIndex && value === RAW_ARRIVAL_FORMULA)) {
         throw arrivalOutcomeAuthorityError("managed_response", { rawComputedAuthority: 1 });
       }
-      if (row[categoryIndex] === RAW_ARRIVAL_FORMULA) categoryUnavailable = true;
+      // A spilled result has no user-entered value on its destination row.
+      const category = row[categoryIndex];
+      if (typeof category !== "string" || !category.trim()) categoryUnavailable = true;
     }
     return row.map(value => value === RAW_ARRIVAL_FORMULA ? "" : value);
   });

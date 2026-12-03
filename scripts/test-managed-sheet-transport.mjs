@@ -225,6 +225,17 @@ try {
   ]);
   assert.ok(Number.isFinite(Date.parse(attendanceOnly.readAt)));
 
+  reset("raw-category-blank");
+  globalThis.fetch = async () => {
+    const grid = arrivalGrid(8);
+    const categories = grid.sheets[0].data.find(data => data.startColumn === 34);
+    categories.rowData[2].values[0] = {};
+    return { ok: true, status: 200, json: async () => grid };
+  };
+  const rawCategoryBlank = await table.readLiveManualArrivalDashboardTable(config);
+  assert.equal(rawCategoryBlank.rows[0][10], "");
+  assert.equal(rawCategoryBlank.treatmentClassification, "raw_treatment_fallback", "A raw blank can hide a spilled category");
+
   for (const variant of ["transient", "bad-coverage", "wrong-grid-origin", "historical-formula", "raw-core-formula", "wrong-workbook", "bad-header", "cell-error", "access-denied", "incomplete-fallback"]) {
     reset(variant);
     globalThis.fetch = async (url, init) => {
