@@ -47,6 +47,12 @@ const partial=decodeURIComponent(await run(module.exports.refreshDashboardDataAc
 assert.match(partial,/command_status=success/);
 assert.match(partial,/2 行預約身份待登記/);
 assert.match(partial,/同步數據已發布，逐行審核待下次補做/);
+syncResults=[{ok:true,metricRows:0,analysisRows:0,scope:'attendance_only'}];
+const arrival=decodeURIComponent(await run(module.exports.refreshDashboardDataAction));
+assert.match(arrival,/command_status=success/);
+assert.match(arrival,/到店紀錄已更新，Lead／Book 沿用上次核實數據/);
+assert.doesNotMatch(arrival,/CS Lead 已同步/);
+assert.equal(projectionCalls,9,'An attendance-only refresh avoids unrelated spend writeback');
 for(const [failureReason,expected] of [
  ['managed_read_timeout','Google Sheet 回應逾時'],
  ['bridge_registration_pending','預約身份登記未完成'],

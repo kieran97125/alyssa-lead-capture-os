@@ -230,11 +230,19 @@ async function verifyRealSnapshotStore() {
     };
     const safeUnavailable = /未有可核對嘅已儲存 Lead 資料/;
     const read = (input = context) => realStore.readPublishedLeadDashboardSnapshot(input);
+    const december = { startDate: "2026-12-01", endDate: "2026-12-03", accountId: "gos-beauty" };
+    const dashboardFor = (snapshot, status = "connected", selectedFilters = december) => {
+      reset();
+      saved = snapshot;
+      source.status = status;
+      return getLeadDashboardSnapshot(selectedFilters, master);
+    };
     resetStore();
     const restored = await read();
     assert.deepEqual(restored.groups, parsed.groups, "Encryption roundtrip must retain full groups, row details and dates");
     assert.deepEqual(restored.diagnostics, parsed.diagnostics);
     assert.equal(restored.loadedAt, savedAt);
+    assert.equal(restored.manualArrivalCapturedAt, undefined, "Legacy Lead snapshots do not imply an attendance read");
     assert.equal(state.writeAttempts, 0, "Reading saved snapshots must have no persistence side effects");
     assert.equal(realStore.leadDashboardSnapshotFingerprint(context), realStore.leadDashboardSnapshotFingerprint({
       ...context, configuration: Object.fromEntries(Object.entries(configuration).reverse()), brands: [...brands].reverse(),
@@ -399,12 +407,29 @@ async function verifyRealSnapshotStore() {
     assert.equal(published.loadedAt, state.runs[1].summary_json.leadDashboardSnapshot.publishedAt);
     assert.equal(published.capturedAt, publishInput.capturedAt);
     assert.equal(published.completedThroughDate, publishInput.completedThroughDate);
+    assert.equal(published.manualArrivalCapturedAt, publishInput.capturedAt, "Full refresh shares the verified capture time");
+    assert.equal(published.manualArrivalProjectionCurrent, true);
+    assert.equal(published.attendanceOnly, false);
     assert.equal(published.rowAuditDeferred, true);
+    const fullyRefreshed = await dashboardFor(published);
+    assert.equal(fullyRefreshed.loadedAt, published.loadedAt);
+    assert.equal(fullyRefreshed.totals.shows, 1);
+    assert.doesNotMatch(fullyRefreshed.warnings.join(" "), /上一版已發布數字|Lead／Book 沿用上次核實數據/);
     await assert.rejects(realStore.publishLeadDashboardSnapshot(publishInput), safeUnavailable, "An already published run must not be overwritten");
     assert.equal(state.writeAttempts, 1);
+    state.runs[1].summary_json.leadDashboardSnapshot.manualArrivalProjectionVersion = "attendance-tab-v1";
+    const olderProjection = await read();
+    assert.equal(olderProjection.manualArrivalProjectionCurrent, false);
+    assert.equal(olderProjection.manualArrivalCapturedAt, publishInput.capturedAt);
+    const staleAttendance = await dashboardFor(olderProjection);
+    assert.equal(staleAttendance.loadedAt, published.loadedAt);
+    assert.equal(staleAttendance.totals.shows, 1, "Retain the last valid figures while marking the obsolete attendance projection");
+    assert.match(staleAttendance.warnings.join(" "), /到店紀錄.*上一版已發布數字/);
+    const historical = await dashboardFor(olderProjection, "connected", filters);
+    assert.doesNotMatch(historical.warnings.join(" "), /到店紀錄.*上一版已發布數字/, "Attendance freshness does not apply before the cutover");
 
-    const arrivalOnlyInput = { ...context, runId: "arrival-only-run", startedAt: "2026-10-06T08:22:00.000Z",
-      capturedAt: "2026-10-06T08:23:00.000Z", completedAt: "2026-10-06T08:24:00.000Z",
+    const arrivalOnlyInput = { ...context, runId: "arrival-only-run", startedAt: "2026-12-03T03:22:00.000Z",
+      capturedAt: "2026-12-03T03:23:00.000Z", completedAt: "2026-12-03T03:24:00.000Z",
       arrivalOnly: { lastSuccessAt: "2026-10-06T08:12:00+00:00" }, manualArrivalDashboard };
     const prepareArrivalOnly = () => {
       resetStore();
@@ -446,9 +471,38 @@ async function verifyRealSnapshotStore() {
     assert.equal(refreshedAttendance.loadedAt, savedAt, "Attendance publication retains the base Lead display time");
     assert.equal(refreshedAttendance.capturedAt, payloadFor().capturedAt);
     assert.equal(refreshedAttendance.completedThroughDate, "2026-10-05");
+    assert.equal(refreshedAttendance.manualArrivalCapturedAt, arrivalOnlyInput.capturedAt, "Attendance-only refresh records its independent captured time");
+    assert.equal(refreshedAttendance.manualArrivalProjectionCurrent, true);
+    assert.equal(refreshedAttendance.attendanceOnly, true);
     assert.equal(refreshedAttendance.rowAuditDeferred, false, "Attendance-only runs do not imply a deferred Lead row audit");
+    const attendanceDashboard = await dashboardFor(refreshedAttendance, "warning");
+    assert.equal(attendanceDashboard.loadedAt, savedAt);
+    assert.equal(attendanceDashboard.lastSuccessAt, savedAt, "Dashboard still exposes the last full Lead watermark");
+    assert.equal(attendanceDashboard.totals.shows, 1);
+    assert.match(attendanceDashboard.warnings.join(" "), /到店紀錄已更新至.*11:23.*香港時間.*Lead／Book 沿用上次核實數據/);
+    assert.doesNotMatch(attendanceDashboard.warnings.join(" "), /詳細行記錄|上一版已發布數字/);
+    const laterFailure = await dashboardFor(refreshedAttendance, "error");
+    assert.equal(laterFailure.loadedAt, savedAt);
+    assert.equal(laterFailure.totals.shows, 1, "A later failed refresh still displays the verified attendance figures");
+    assert.match(laterFailure.warnings.join(" "), /最新一輪 Lead Sheet 更新未完成/);
     attendanceEnvelope.manualArrivalProjectionVersion = "attendance-tab-v1";
     await assert.rejects(read(), safeUnavailable, "An attendance-only envelope requires the verified current attendance version");
+
+    prepareArrivalOnly();
+    const rawProjection = { ...manualArrivalDashboard, treatmentClassification: "raw_treatment_fallback" };
+    await assert.rejects(realStore.publishLeadDashboardSnapshot({ ...arrivalOnlyInput,
+      manualArrivalDashboard: { ...rawProjection, treatmentClassification: "unknown" } }), safeUnavailable);
+    await realStore.publishLeadDashboardSnapshot({ ...arrivalOnlyInput, manualArrivalDashboard: rawProjection });
+    const rawAttendance = await read();
+    assert.deepEqual(rawAttendance.manualArrivalDashboard, rawProjection);
+    const allTreatments = await dashboardFor(rawAttendance);
+    assert.equal(allTreatments.live, true);
+    assert.equal(allTreatments.totals.shows, 1);
+    assert.match(allTreatments.warnings.join(" "), /原表療程名稱/);
+    const filteredTreatments = await dashboardFor(rawAttendance, "warning", { ...december, treatment: "GOS First" });
+    assert.equal(filteredTreatments.live, false, "Do not present unverified treatment counts as published");
+    assert.equal(filteredTreatments.treatmentFilterUnavailable, true);
+    assert.match(filteredTreatments.warnings.join(" "), /全部療程/);
     console.log("PASS: real saved store encryption, context/AAD binding, accepted-run selection, malformed payloads, missing-A Lead, lock/config/quarantine/CAS failures and one-time atomic publication");
   } finally {
     mocks["@/lib/supabase/admin"] = previousAdmin;

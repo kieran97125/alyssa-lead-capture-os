@@ -31,6 +31,9 @@ export type PublishedLeadDashboardSnapshot = ParsedLeadSheetGroups & {
   completedThroughDate?: string;
   rowAuditDeferred: boolean;
   manualArrivalDashboard?: ManualArrivalDashboardProjection;
+  manualArrivalCapturedAt?: string;
+  manualArrivalProjectionCurrent?: boolean;
+  attendanceOnly?: boolean;
 };
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -68,6 +71,7 @@ function validateManualArrivalDashboard(value: unknown, brands: SheetBrandRefere
   const projection = record(value);
   const diagnostics = record(projection?.diagnostics);
   if (!Array.isArray(projection?.facts) || projection.facts.length > MAX_ROWS || !diagnostics) throw unavailable();
+  if (projection.treatmentClassification !== undefined && projection.treatmentClassification !== "raw_treatment_fallback") throw unavailable();
   for (const key of ["unresolvedAccountRows", "unknownBrandRows", "invalidDateRows", "invalidTimeRows",
     "missingIdentityRows", "duplicateRows", "conflictingRows", "fallbackShowDateRows"]) {
     if (!Number.isSafeInteger(diagnostics[key]) || Number(diagnostics[key]) < 0 || Number(diagnostics[key]) > MAX_ROWS) throw unavailable();
@@ -217,6 +221,7 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
     validateLeadDashboardSavedGroups(payload.parsed, input.brands);
     if (payload.manualArrivalDashboard !== undefined) validateManualArrivalDashboard(payload.manualArrivalDashboard, input.brands);
     let loadedAt = envelope.publishedAt;
+    let attendanceCapturedAt = payload.capturedAt;
     if (payload.arrivalOnly !== undefined) {
       const arrivalOnly = record(payload.arrivalOnly);
       if (!publicationOnly || !arrivalOnly || !timestamp(arrivalOnly.leadPublishedAt) ||
@@ -227,6 +232,7 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
           envelope.manualArrivalProjectionVersion !== MANUAL_ARRIVAL_PROJECTION_VERSION ||
           payload.manualArrivalDashboard === undefined) throw unavailable();
       loadedAt = arrivalOnly.leadPublishedAt;
+      attendanceCapturedAt = arrivalOnly.attendanceCapturedAt;
     }
     const parsed = payload.parsed;
     // A producer release omitted the top-level marker but retained the verified
@@ -239,7 +245,12 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
       loadedAt,
       capturedAt: payload.capturedAt,
       ...(typeof payload.completedThroughDate === "string" ? { completedThroughDate: payload.completedThroughDate } : {}),
-      ...(payload.manualArrivalDashboard !== undefined ? { manualArrivalDashboard: payload.manualArrivalDashboard } : {}),
+      ...(payload.manualArrivalDashboard !== undefined ? {
+        manualArrivalDashboard: payload.manualArrivalDashboard,
+        manualArrivalCapturedAt: attendanceCapturedAt,
+        manualArrivalProjectionCurrent: envelope.manualArrivalProjectionVersion === MANUAL_ARRIVAL_PROJECTION_VERSION,
+        attendanceOnly: payload.arrivalOnly !== undefined,
+      } : {}),
       rowAuditDeferred: publicationOnly && payload.arrivalOnly === undefined };
   } catch {
     throw unavailable();

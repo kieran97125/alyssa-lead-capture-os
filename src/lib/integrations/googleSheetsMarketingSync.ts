@@ -63,6 +63,8 @@ type DataSourceRow = {
   configuration: Record<string, unknown> | null;
   provides_metrics: string[] | null;
   last_sync_at: string | null;
+  last_success_at?: string | null;
+  last_error_summary?: string | null;
   reporting_workbook_id?: string | null;
 };
 
@@ -124,6 +126,7 @@ export type MarketingSyncResult = {
   auditStatus?: string | null;
   auditOpenAlerts?: number;
   message: string;
+  scope?: "attendance_only";
   bookingRegistration?: { total: number; locations: BookingRegistrationLocation[] };
   failureReason?: LeadSheetSyncReason | "unclassified" | "sync_busy" | "sync_claim_failed" | "paused";
 };
@@ -586,15 +589,21 @@ function safeErrorMessage(error: unknown) {
   return "Google Sheet 同步失敗。";
 }
 
+function wasManagedReadTimeout(summary: unknown): summary is string {
+  return typeof summary === "string" && /^Google Sheet 讀取逾時/.test(summary);
+}
+
 export async function syncMarketingDataSource(
   dataSourceId: string,
-  options: { actorIdentifier?: string; manualArrivalBootstrap?: { expectedLastSuccessAt: string | null; arrivalOnly?: boolean } } = {}
+  options: { actorIdentifier?: string; allowAttendanceFallback?: boolean;
+    attendanceRetrySignal?: AbortSignal;
+    manualArrivalBootstrap?: { expectedLastSuccessAt: string | null; arrivalOnly?: boolean } } = {}
 ): Promise<MarketingSyncResult> {
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase
     .from("marketing_data_sources")
     .select(
-      "id,brand_id,display_name,provider_key,status,configuration,provides_metrics,last_sync_at"
+      "id,brand_id,display_name,provider_key,status,configuration,provides_metrics,last_sync_at,last_success_at,last_error_summary"
     )
     .eq("id", dataSourceId)
     .single();
@@ -612,13 +621,22 @@ export async function syncMarketingDataSource(
 
   const source = data as DataSourceRow;
   const configuration = source.configuration ?? {};
-  if (options.manualArrivalBootstrap && (source.provider_key !== "google_sheets" ||
-      configuration.dataset !== "lead_funnel" || configuration.sourceProfile !== MANAGED_LEAD_SOURCE_PROFILE)) {
+  const managedLeadSource = source.provider_key === "google_sheets" &&
+    configuration.dataset === "lead_funnel" && configuration.sourceProfile === MANAGED_LEAD_SOURCE_PROFILE;
+  if (options.manualArrivalBootstrap && !managedLeadSource) {
     return {
       ok: false, sourceId: source.id, sourceName: source.display_name, dataset: "unknown",
       metricRows: 0, analysisRows: 0,
       message: "未能核實首次到店數據同步來源。", failureReason: "managed_configuration",
     };
+  }
+  const priorTimeout = wasManagedReadTimeout(source.last_error_summary) ? source.last_error_summary : null;
+  const arrivalOnlyWatermark = options.manualArrivalBootstrap?.arrivalOnly
+    ? options.manualArrivalBootstrap.expectedLastSuccessAt
+    : options.allowAttendanceFallback && managedLeadSource && priorTimeout ? source.last_success_at ?? null : null;
+  if (options.attendanceRetrySignal && !arrivalOnlyWatermark) {
+    return { ok: false, sourceId: source.id, sourceName: source.display_name, dataset: sourceDataset(configuration),
+      metricRows: 0, analysisRows: 0, message: "未有可沿用嘅已核實 Lead 數據。今次未發布到店數據。", failureReason: "managed_read_timeout" };
   }
   let dataset = "unknown";
   const startedAt = new Date().toISOString();
@@ -639,14 +657,15 @@ export async function syncMarketingDataSource(
     .or(
       `status.neq.syncing,last_sync_at.is.null,last_sync_at.lt.${staleBefore}`
     );
-  if (options.manualArrivalBootstrap) {
+  if (options.manualArrivalBootstrap || arrivalOnlyWatermark) {
     // The source may publish in the gap between the first marker check and
     // this lease. Only claim the same source and publication watermark.
-    const { expectedLastSuccessAt } = options.manualArrivalBootstrap;
+    const expectedLastSuccessAt = options.manualArrivalBootstrap ? options.manualArrivalBootstrap.expectedLastSuccessAt : arrivalOnlyWatermark;
     claim = claim.eq("provider_key", "google_sheets")
       .eq("configuration->>dataset", "lead_funnel")
       .eq("configuration->>sourceProfile", MANAGED_LEAD_SOURCE_PROFILE);
     claim = expectedLastSuccessAt === null ? claim.is("last_success_at", null) : claim.eq("last_success_at", expectedLastSuccessAt);
+    if (arrivalOnlyWatermark && priorTimeout) claim = claim.eq("last_error_summary", priorTimeout);
   }
   const { data: claimedSource, error: claimError } = await claim.select("id").maybeSingle();
 
@@ -692,15 +711,14 @@ export async function syncMarketingDataSource(
       .order("name", { ascending: true });
     if (brandError) throw brandError;
     const brands = (brandData ?? []) as BrandRow[];
-    const bootstrap = options.manualArrivalBootstrap;
-    if (bootstrap?.arrivalOnly && bootstrap.expectedLastSuccessAt) {
-      const lastSuccessAt = bootstrap.expectedLastSuccessAt;
+    if (arrivalOnlyWatermark) {
+      const lastSuccessAt = arrivalOnlyWatermark;
       const context = { dataSourceId: source.id, configuration, brands };
       let projection: ManualArrivalDashboardProjection | undefined;
-      if (!await hasPublishedManualArrivalDashboard(source.id, lastSuccessAt)) {
+      if (priorTimeout || !options.manualArrivalBootstrap || !await hasPublishedManualArrivalDashboard(source.id, lastSuccessAt)) {
         trace.phase = "google_read";
         const [table, saved] = await Promise.all([
-          readLiveManualArrivalDashboardTable(configuration),
+          readLiveManualArrivalDashboardTable(configuration, { signal: options.attendanceRetrySignal }),
           readPublishedLeadDashboardSnapshot({ ...context, lastSuccessAt }),
         ]);
         trace.phase = "projection_validation";
@@ -735,7 +753,7 @@ export async function syncMarketingDataSource(
         }
       }
       return { ok: true, sourceId: source.id, sourceName: source.display_name, dataset,
-        metricRows: 0, analysisRows: 0, message: "到店紀錄已更新。" };
+        metricRows: 0, analysisRows: 0, scope: "attendance_only", message: "到店紀錄已更新，Lead／Book 沿用上次核實數據。" };
     }
     const throughDate = getHkMonthContext().throughDate;
     let metrics: DailyMetricUpsert[];
@@ -888,6 +906,7 @@ export async function syncMarketingDataSource(
       auditOpenAlerts: audit?.openAlerts ?? 0,
       message,
       failureReason: diagnostic.reason,
+      ...(arrivalOnlyWatermark ? { scope: "attendance_only" } : {}),
       ...(syncError instanceof BookingRegistrationError ? { bookingRegistration: { total: syncError.counts.pendingSourceIds, locations: syncError.locations } } : {}),
     };
   }
@@ -912,14 +931,19 @@ export async function syncAllMarketingGoogleSheets(
   const { data, error } = await query;
   if (error) throw error;
 
-  return Promise.all(
-    (data ?? []).map((source) =>
-      syncMarketingDataSource(source.id, options)
-    )
-  );
+  return Promise.all((data ?? []).map(async (source) => {
+    const allowAttendanceFallback = options.purpose === "manual";
+    const syncOptions = { actorIdentifier: options.actorIdentifier, allowAttendanceFallback };
+    const startedAt = Date.now();
+    const result = await syncMarketingDataSource(source.id, syncOptions);
+    const remainingMs = 150_000 - (Date.now() - startedAt);
+    if (!allowAttendanceFallback || result.ok || result.scope === "attendance_only" ||
+        result.dataset !== "lead_funnel" || result.failureReason !== "managed_read_timeout" || remainingMs <= 0) return result;
+    return syncMarketingDataSource(source.id, { ...syncOptions, attendanceRetrySignal: AbortSignal.timeout(remainingMs) });
+  }));
 }
 
-/** Bootstrap the first attendance-backed snapshot through the authorized cron. */
+/** Bootstrap attendance or recover it following a managed read timeout. */
 export async function syncManagedManualArrivalDashboardOnce(): Promise<MarketingSyncResult | null> {
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase.from("marketing_data_sources")
@@ -932,11 +956,11 @@ export async function syncManagedManualArrivalDashboardOnce(): Promise<Marketing
   if (error) throw error;
   if (data?.length !== 1) return null;
   const source = data[0];
-  if (await hasPublishedManualArrivalDashboard(source.id, source.last_success_at)) return null;
+  const recoverAttendance = !!source.last_success_at && wasManagedReadTimeout(source.last_error_summary);
+  if (!recoverAttendance && await hasPublishedManualArrivalDashboard(source.id, source.last_success_at)) return null;
   return syncMarketingDataSource(source.id, {
     actorIdentifier: "google_sheets_arrival_bootstrap",
     manualArrivalBootstrap: { expectedLastSuccessAt: source.last_success_at,
-      arrivalOnly: !!source.last_success_at && typeof source.last_error_summary === "string" &&
-        /^Google Sheet 讀取逾時/.test(source.last_error_summary) },
+      arrivalOnly: recoverAttendance },
   });
 }

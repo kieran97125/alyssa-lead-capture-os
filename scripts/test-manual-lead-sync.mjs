@@ -15,12 +15,14 @@ const source = { id: "synthetic-source", display_name: "Synthetic Sheet", provid
   brand_id: null, configuration, status: "connected", last_sync_at: null };
 let mode, events, staged, published, lastGood, requestedPurpose, lastQuery, reads, failures, diagnosticLogs;
 let bootstrapSources, markerRow, markerFilters, claimFilters, normalizationWriteBack, bootstrapInvocations;
+let lastSourceError;
 const originalInfo = console.info, originalWarn = console.warn, originalError = console.error;
 console.info = console.warn = console.error = (...args) => { diagnosticLogs?.push(args); };
 function reset(nextMode = "success") {
   mode = nextMode; events = []; staged = []; published = []; lastGood = "previous-good";
   reads = 0; failures = []; diagnosticLogs = [];
   bootstrapSources = []; markerRow = null; markerFilters = null; claimFilters = null; normalizationWriteBack = [];
+  lastSourceError = null;
 }
 function database() {
   return { from(table) {
@@ -44,14 +46,18 @@ function database() {
         if (table === "marketing_data_sources" && operation === "read") {
           if (filters.some(([kind, field]) => kind === "eq" && field === "provider_key")) {
             lastQuery = filters;
-            result.data = filters.some(([kind, field]) => kind === "eq" && field === "configuration->>sourceProfile") ? bootstrapSources : [];
-          } else result.data = mode === "bootstrap-wrong-source" ? { ...source, configuration: { ...configuration, sourceProfile: "legacy" } } : source;
+            result.data = filters.some(([kind, field]) => kind === "eq" && field === "configuration->>sourceProfile") || mode === "manual-recovery" ? bootstrapSources : [];
+          } else if (mode === "bootstrap-wrong-source") result.data = { ...source, configuration: { ...configuration, sourceProfile: "legacy" } };
+          else if (mode === "attendance-only") result.data = { ...source, ...bootstrapSources[0] };
+          else if (mode === "manual-recovery") result.data = { ...source, ...bootstrapSources[0], last_error_summary: lastSourceError };
+          else result.data = source;
         } else if (table === "brands") result.data = brands;
         else if (table === "lead_sheet_audit_runs") { markerFilters = filters; result.data = markerRow; }
         else if (table === "marketing_data_sources" && operation === "update") {
           events.push(values.status === "syncing" ? "claim" : `source:${values.status}`);
           result.data = { id: source.id };
           if (values.status === "syncing") claimFilters = filters;
+          if (values.status === "error") lastSourceError = values.last_error_summary;
           if (["busy", "bootstrap-lease-race"].includes(mode) && values.status === "syncing") result.data = null;
           if (mode === "fail-source-completion" && values.status === "connected") result.error = new Error("Synthetic completion failure");
           else if (["connected", "warning"].includes(values.status)) {
@@ -85,15 +91,16 @@ const mocks = {
   "@/lib/supabase/admin": { createSupabaseAdminClient: database },
   "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async () => { throw new Error("Unexpected OAuth outside mocked table"); } },
   "@/lib/integrations/googleSheetsLeadTable": {
-    readLiveManualArrivalDashboardTable: async () => {
+    readLiveManualArrivalDashboardTable: async (_configuration, options) => {
       events.push("google-arrival-read");
+      if (mode === "manual-recovery") assert.ok(options.signal instanceof AbortSignal, "Same-request recovery has a bounded remaining deadline");
       return { ...manualArrivalDashboard, readAt: "2026-12-03T03:00:00.000Z" };
     },
     readLiveLeadTable: async (_configuration, options) => {
       assert.equal(options.includeManualArrivalDashboard, true);
       events.push("google-read");
       reads++;
-      if (mode === "timeout-always" || mode === "timeout-once" && reads === 1) throw authority.arrivalOutcomeAuthorityError("managed_read_timeout", { timeoutMs: 15000 });
+      if (mode === "manual-recovery" || mode === "timeout-always" || mode === "timeout-once" && reads === 1) throw authority.arrivalOutcomeAuthorityError("managed_read_timeout", { timeoutMs: 15000 });
       if (mode === "bad-config") throw authority.arrivalOutcomeAuthorityError("managed_configuration");
       return { headers, rows, headerRow: 1, manualArrivalDashboard,
         arrivalOutcomeAuthority: makeAuthority(mode === "bad-coverage" || mode === "transient-coverage" && reads === 1), pendingAppointmentAuthority: mode === "missing-pending" ? undefined : makePendingAuthority() };
@@ -248,13 +255,33 @@ assert.deepEqual(normalizationWriteBack, [false], "The authorized bootstrap neve
 assert.equal(published.length, 1);
 
 reset("attendance-only");
-bootstrapSources = [{ ...bootstrapSource, last_error_summary: "Google Sheet 讀取逾時，今次更新未完成。" }];
-assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok);
+const timedOut = { ...bootstrapSource, last_error_summary: "Google Sheet 讀取逾時，今次更新未完成。" };
+bootstrapSources = [timedOut];
+markerRow = { projection_version: "attendance-tab-v2" };
+const recovered = await sync.syncManagedManualArrivalDashboardOnce();
+assert.equal(recovered.scope, "attendance_only", "An existing attendance marker does not suppress recovery after a full timeout");
+assert.ok(claimFilters.some(([kind, key, value]) => kind === "eq" && key === "last_error_summary" && value === timedOut.last_error_summary));
 assert.deepEqual(events, ["claim", "google-arrival-read", "audit-deferred", "publish", "source:warning", "sync-log"]);
 assert.deepEqual(published[0].arrivalOnly, { lastSuccessAt: existingWatermark });
 assert.equal(published[0].manualArrivalDashboard.facts.length, 2);
 assert.equal(reads, 0);
 assert.deepEqual(normalizationWriteBack, []);
+
+reset("attendance-only");
+bootstrapSources = [timedOut];
+const manualRecovery = await sync.syncMarketingDataSource(source.id, { allowAttendanceFallback: true });
+assert.equal(manualRecovery.scope, "attendance_only");
+assert.deepEqual(events, ["claim", "google-arrival-read", "audit-deferred", "publish", "source:warning", "sync-log"]);
+assert.equal(reads, 0);
+
+reset("manual-recovery");
+bootstrapSources = [bootstrapSource];
+const [sameRequestRecovery] = await sync.syncAllMarketingGoogleSheets({ purpose: "manual" });
+assert.equal(sameRequestRecovery.ok, true);
+assert.equal(sameRequestRecovery.scope, "attendance_only");
+assert.ok(events.indexOf("google-read") < events.indexOf("source:error"));
+assert.ok(events.indexOf("source:error") < events.indexOf("google-arrival-read"));
+assert.equal(published.length, 1, "The same Dashboard refresh publishes just the verified attendance recovery");
 
 reset("bootstrap-lease-race");
 bootstrapSources = [bootstrapSource];
