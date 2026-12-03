@@ -33,7 +33,7 @@ const parse = (rows, options = {}) => parseManualArrivalDashboard({ headers, row
 const sheet = [
   make(),
   make({ 電話: 10000002, 預約日期: '2026-12-06', 時間: '12:30', 結果: '待到店' }),
-  make({ 電話: '+852 1000 0003', 預約日期: '2026-12-08', 時間: 13 / 24, 結果: '待到店' }),
+  make({ 電話: '+852 1000 0003', 預約日期: '2026-12-08', 時間: 13 / 24, 結果: '待到店', Account: 'Alyssa Main' }),
   make({ 電話: '10000004', 預約日期: '12/12/2026', 時間: '上午 11:00', 結果: '待到店' }),
   make({ 電話: '10000005', 預約日期: '2026-12-28', 時間: '12:00', 結果: '待到店' }),
   make({ 電話: '10000006', 預約日期: '2027-01-09', 結果: '待到店' }),
@@ -48,6 +48,7 @@ assert.deepEqual(visible.facts.filter(fact => fact.status === 'pending' && fact.
   ['2026-12-06', '12:30'], ['2026-12-08', '13:00'], ['2026-12-12', '11:00'], ['2026-12-28', '12:00'],
 ]);
 assert.equal(visible.facts[0].accountId, 'gos-beauty');
+assert.equal(visible.facts[2].accountId, 'gos-beauty', 'A stale hidden Account cannot override an unambiguous visible Brand');
 assert.equal(visible.facts[0].treatmentLabel, '水漾淨肌（士多啤梨）');
 assert.equal(visible.diagnostics.fallbackShowDateRows, 1);
 assert.ok(visible.facts.every(fact => /^[a-f0-9]{64}$/.test(fact.key) && !('idKey' in fact) && !('visibleKey' in fact)));

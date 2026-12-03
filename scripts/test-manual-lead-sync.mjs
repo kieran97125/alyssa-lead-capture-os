@@ -223,14 +223,15 @@ const existingWatermark = "2026-12-03T02:44:06.359Z";
 const bootstrapSource = { id: source.id, last_success_at: existingWatermark };
 reset();
 bootstrapSources = [bootstrapSource];
-markerRow = { projection_version: "attendance-tab-v1" };
+markerRow = { projection_version: "attendance-tab-v2" };
 assert.equal(await sync.syncManagedManualArrivalDashboardOnce(), null, "A released arrival projection makes the cron a no-op for this source");
 assert.ok(markerFilters.some(([kind, value]) => kind === "or" && value.includes(`sourceCompletedAt.lte.${existingWatermark}`)), "A staged snapshot beyond the source completion watermark is not released");
 assert.deepEqual(events, []);
 
 reset();
 bootstrapSources = [bootstrapSource];
-assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok);
+markerRow = { projection_version: "attendance-tab-v1" };
+assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok, "The earlier arrival projection is refreshed once");
 assert.ok(claimFilters.some(([kind, key, value]) => kind === "eq" && key === "last_success_at" && value === existingWatermark));
 assert.deepEqual(normalizationWriteBack, [false], "The authorized bootstrap never writes to the Google source");
 assert.equal(published.length, 1);
