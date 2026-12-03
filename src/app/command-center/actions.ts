@@ -738,7 +738,8 @@ export async function refreshDashboardDataAction(formData: FormData) {
   }
 
   const failed = results.filter((result) => !result.ok);
-  const revenueSpendReady = failed.length === 0 ? await refreshInstalledMarketingSpendProjections() : true;
+  const attendanceOnly = results.some(result => result.ok && result.scope === "attendance_only");
+  const revenueSpendReady = failed.length === 0 && !attendanceOnly ? await refreshInstalledMarketingSpendProjections() : true;
   const pendingBookings = results.reduce(
     (total, result) => total + (result.ok ? result.bookingRegistration?.total ?? 0 : 0),
     0
@@ -763,8 +764,10 @@ export async function refreshDashboardDataAction(formData: FormData) {
     ok: failed.length === 0,
     message:
       failed.length === 0
-        ? `CS Lead 已同步：${results.length}/${results.length} 個來源成功，共更新 ${metricRows} 個每日指標及 ${analysisRows} 個療程成效組合。${pendingBookings > 0 ? `有 ${pendingBookings} 行預約身份待登記，已保留相關 Lead。` : ""}${auditDeferred ? "同步數據已發布，逐行審核待下次補做。" : ""}${revenueSpendReady ? "" : "mkt_dashboard 廣告費暫未更新，請稍後重試。"}`
-        : `已更新 ${results.length - failed.length}/${results.length} 個來源；${failed
+        ? attendanceOnly
+          ? "到店紀錄已更新，Lead／Book 沿用上次核實數據。"
+          : `CS Lead 已同步：${results.length}/${results.length} 個來源成功，共更新 ${metricRows} 個每日指標及 ${analysisRows} 個療程成效組合。${pendingBookings > 0 ? `有 ${pendingBookings} 行預約身份待登記，已保留相關 Lead。` : ""}${auditDeferred ? "同步數據已發布，逐行審核待下次補做。" : ""}${revenueSpendReady ? "" : "mkt_dashboard 廣告費暫未更新，請稍後重試。"}`
+        : `${attendanceOnly ? "到店紀錄已更新，Lead／Book 沿用上次核實數據。" : ""}已更新 ${results.length - failed.length}/${results.length} 個來源。${failed
             .map(refreshFailureDescription)
             .join(" ")}`,
   });

@@ -10,6 +10,7 @@ const mocks = {
   "server-only": {},
   "@/lib/integrations/googleSheetsOAuth": { getGoogleSheetsOAuthAccessToken: async options => {
     oauthReads.push(options);
+    if (mode === "oauth-stall") return new Promise(() => {});
     return "synthetic-token";
   } },
   "@/lib/integrations/metaLeadFormSheetNormalizer": {},
@@ -50,12 +51,25 @@ const arrivalValueRanges = (headerRow, invalidHeader = false) => arrivalColumns.
   ...(headerRow === 8 ? [[]] : []),
   ...(invalidHeader && index === 0 ? [["品牌", "電話（其他用途）"], ...column.slice(1)] : column),
 ] }));
-const original = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, abortTimeout: AbortSignal.timeout };
-let now = 0, sequence = 0, timers = new Map(), calls = [], oauthReads = [], completeFetch, completeBody, mode;
+const arrivalGrid = (headerRow, invalidHeader = false, valueField = "userEnteredValue") => ({
+  spreadsheetId: config.spreadsheetId,
+  sheets: [{
+    properties: { title: "到店紀錄", sheetType: "GRID", gridProperties: { rowCount: 769, columnCount: 60 } },
+    data: arrivalValueRanges(headerRow, invalidHeader).map(({ values }, index) => ({
+      startRow: 6, ...([0, 4, 10, 13, 22, 34][index] ? { startColumn: [0, 4, 10, 13, 22, 34][index] } : {}),
+      rowData: values.map(row => row.length ? { values: row.map(value => ({
+        [valueField]: typeof value === "number" ? { numberValue: value } : { stringValue: value },
+      })) } : {}),
+    })).reverse(),
+  }],
+});
+const original = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, abortTimeout: AbortSignal.timeout,
+  consoleInfo: console.info };
+let now = 0, sequence = 0, timers = new Map(), calls = [], oauthReads = [], arrivalReadLogs = [], completeFetch, completeBody, mode;
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 function reset(nextMode) {
   assert.equal(timers.size, 0, "Every prior deadline must be released");
-  now = 0; calls = []; oauthReads = []; completeFetch = completeBody = undefined; mode = nextMode;
+  now = 0; calls = []; oauthReads = []; arrivalReadLogs = []; completeFetch = completeBody = undefined; mode = nextMode;
 }
 async function advance(milliseconds) {
   now += milliseconds;
@@ -75,6 +89,10 @@ function response() {
   return { ok: true, json: () => mode === "body-stall" ? new Promise(resolve => { completeBody = resolve; }) : Promise.resolve(structuredClone(fixture)) };
 }
 try {
+  console.info = (event, diagnostic) => {
+    if (event === "manual_arrival_google_read") arrivalReadLogs.push(diagnostic);
+    else original.consoleInfo(event, diagnostic);
+  };
   globalThis.setTimeout = (run, milliseconds, ...args) => {
     const id = ++sequence; timers.set(id, { at: now + milliseconds, run: () => run(...args) }); return id;
   };
@@ -142,18 +160,50 @@ try {
   assert.equal(report.error.reason, "managed_read_timeout");
   assert.deepEqual(report.error.counts, { timeoutMs: 60_000 }, "Explicit report reads share the complete-source budget");
 
-  reset("body-stall");
+  reset("oauth-stall");
+  const oauthTimeout = observed(table.readLiveManualArrivalDashboardTable(config)); await flush();
+  await advance(9_999);
+  assert.equal(oauthTimeout.state, "pending");
+  await advance(1); await oauthTimeout.done;
+  assert.equal(oauthTimeout.error.reason, "managed_read_timeout");
+  assert.equal(oauthTimeout.error.counts.timeoutMs, 10_000);
+  assert.equal(calls.length, 0, "An OAuth stall cannot consume either Sheets request budget");
+  assert.equal(arrivalReadLogs[0].succeeded, 0);
+  assert.ok(Number.isFinite(arrivalReadLogs[0].oauthMs));
+
+  reset("attendance-timeouts");
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), init });
+    return { ok: true, status: 200, json: () => new Promise(() => {}) };
+  };
   const attendanceOnlyTimeout = observed(table.readLiveManualArrivalDashboardTable(config)); await flush();
-  await advance(59_999);
+  await advance(19_999);
+  assert.equal(calls.length, 1);
+  await advance(1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].init.signal.aborted, true);
+  await advance(69_999);
+  assert.equal(calls.length, 2);
+  await advance(1);
+  assert.equal(calls.length, 3);
+  await advance(49_999);
   assert.equal(attendanceOnlyTimeout.state, "pending");
   await advance(1); await attendanceOnlyTimeout.done;
   assert.equal(attendanceOnlyTimeout.error.reason, "managed_read_timeout");
-  assert.equal(calls[0].init.signal.aborted, true, "Attendance-only sync also bounds response-body time");
+  assert.equal(attendanceOnlyTimeout.error.counts.timeoutMs, 50_000);
+  assert.equal(calls[2].init.signal.aborted, true, "All attendance transports bound response-body time");
+  assert.ok(Number.isFinite(arrivalReadLogs[0].gridBodyMs) && Number.isFinite(arrivalReadLogs[0].valuesBodyMs));
+  assert.equal(arrivalReadLogs[0].rawFallbackReason, 1);
+  assert.equal(arrivalReadLogs[0].fallbackReason, 1);
+  assert.ok(Object.values(arrivalReadLogs[0]).every(Number.isFinite), "Timing logs must not contain provider data or credentials");
 
   reset("attendance-only");
   globalThis.fetch = async (url, init) => {
     calls.push({ url: new URL(url), init });
-    return { ok: true, json: async () => ({ valueRanges: arrivalValueRanges(8) }) };
+    const grid = arrivalGrid(8);
+    grid.sheets[0].data[0].rowData[2].values[0].userEnteredValue = { formulaValue: "=synthetic_category_lookup()" };
+    grid.sheets[0].data[0].rowData.push({ values: [{ userEnteredValue: { boolValue: false } }] });
+    return { ok: true, status: 200, json: async () => grid };
   };
   for (const changed of [{ sourceProfile: "legacy" }, { tabName: "Other Sheet" }, { headerRow: 2 }, { maxRows: 29999 }]) {
     await assert.rejects(table.readLiveManualArrivalDashboardTable({ ...config, ...changed }), error => error.reason === "managed_configuration");
@@ -163,13 +213,61 @@ try {
   const attendanceOnly = await table.readLiveManualArrivalDashboardTable(config);
   assert.equal(calls.length, 1, "Attendance-only refresh performs a single Sheets request");
   assert.deepEqual(calls[0].url.searchParams.getAll("ranges"), arrivalRanges);
+  assert.equal(calls[0].url.pathname.split("/").at(-1), config.spreadsheetId);
+  assert.equal(calls[0].url.searchParams.get("fields"), "spreadsheetId,sheets(properties(title,sheetType,gridProperties(rowCount,columnCount)),data(startRow,startColumn,rowData(values(userEnteredValue))))");
   assert.equal(calls[0].init.method ?? "GET", "GET");
   assert.equal(oauthReads[0].recordHealth, false);
   assert.equal(attendanceOnly.headerRow, 8);
-  assert.deepEqual(attendanceOnly.rows.map(row => row[4]), ["已到店", "待到店"]);
+  assert.equal(attendanceOnly.treatmentClassification, "raw_treatment_fallback");
+  assert.deepEqual(attendanceOnly.rows, [
+    ["GOS Beauty", 10000001, 46357, 0, "已到店", "", "GOS Beauty", "Synthetic", "Synthetic branch", "synthetic-appointment", ""],
+    ["GOS Beauty", "85210000002", 46364, 0.5, "待到店", "", "", "Other", "", "", false],
+  ]);
   assert.ok(Number.isFinite(Date.parse(attendanceOnly.readAt)));
-  globalThis.fetch = async () => ({ ok: true, json: async () => ({ valueRanges: arrivalValueRanges(8).slice(0, -1) }) });
-  await assert.rejects(table.readLiveManualArrivalDashboardTable(config), error => error.reason === "managed_response");
+
+  for (const variant of ["transient", "bad-coverage", "wrong-grid-origin", "historical-formula", "raw-core-formula", "wrong-workbook", "bad-header", "cell-error", "access-denied", "incomplete-fallback"]) {
+    reset(variant);
+    globalThis.fetch = async (url, init) => {
+      const request = new URL(url);
+      calls.push({ url: request, init });
+      if (request.pathname.endsWith("/values:batchGet")) return { ok: true, status: 200, json: async () => ({
+        valueRanges: variant === "incomplete-fallback" ? arrivalValueRanges(8).slice(0, -1) : arrivalValueRanges(7),
+      }) };
+      const raw = request.searchParams.get("fields").includes("userEnteredValue");
+      const field = raw ? "userEnteredValue" : "effectiveValue";
+      if (variant === "transient" && raw) return { ok: false, status: 503 };
+      if (variant === "access-denied") return { ok: false, status: 403 };
+      const grid = arrivalGrid(8, variant === "bad-header", field);
+      if (["bad-coverage", "incomplete-fallback"].includes(variant)) grid.sheets[0].data.pop();
+      if (variant === "wrong-grid-origin") grid.sheets[0].data[0].startRow = 7;
+      if (variant === "wrong-workbook") grid.spreadsheetId = "synthetic-unrelated-workbook";
+      if (variant === "cell-error") grid.sheets[0].data[0].rowData[2].values[0][field] = { errorValue: { type: "REF", message: "Synthetic private formula" } };
+      if (raw && ["historical-formula", "raw-core-formula"].includes(variant)) {
+        const block = grid.sheets[0].data.find(data => data.startColumn === 13);
+        block.rowData[2].values[0][field] = { formulaValue: "=synthetic_treatment_lookup()" };
+        if (variant === "historical-formula") {
+          grid.sheets[0].data.find(data => data.startColumn === 4).rowData[2].values[0][field] = { numberValue: 46340 };
+        }
+      }
+      return { ok: true, status: 200, json: async () => grid };
+    };
+    if (["transient", "bad-coverage", "wrong-grid-origin", "historical-formula", "raw-core-formula"].includes(variant)) {
+      const result = await table.readLiveManualArrivalDashboardTable(config);
+      const usedValues = ["bad-coverage", "wrong-grid-origin"].includes(variant);
+      assert.equal(result.headerRow, usedValues ? 7 : 8);
+      assert.equal(calls.length, usedValues ? 3 : variant === "historical-formula" ? 1 : 2);
+      assert.equal(oauthReads.length, 1, "All Sheets transports reuse the same bounded access token");
+      assert.deepEqual(calls.at(-1).url.searchParams.getAll("ranges"), arrivalRanges);
+      assert.equal(arrivalReadLogs[0].rawFallbackReason, variant === "transient" ? 2 : variant === "historical-formula" ? 0 : 3);
+      assert.equal(arrivalReadLogs[0].fallbackReason, usedValues ? 3 : 0);
+      assert.equal(result.rows[0][7], variant === "historical-formula" ? "" : "Synthetic");
+    } else {
+      const errors = { "wrong-workbook": "managed_configuration", "bad-header": "source_headers", "cell-error": "arrival_cells", "incomplete-fallback": "managed_response" };
+      await assert.rejects(table.readLiveManualArrivalDashboardTable(config), error => error.reason === errors[variant]);
+      assert.equal(calls.length, variant === "incomplete-fallback" ? 3 : 1);
+      assert.ok(!JSON.stringify(arrivalReadLogs).includes("Synthetic private formula"));
+    }
+  }
 
   async function segmented({ revisions = ["11", "11"], failGroup, status = 503, denyVersion = false, stall = false, arrivalHeaderRow, invalidArrivalHeader = false } = {}) {
     reset("segmented");
@@ -258,5 +356,6 @@ try {
 } finally {
   globalThis.fetch = original.fetch; globalThis.setTimeout = original.setTimeout;
   globalThis.clearTimeout = original.clearTimeout; AbortSignal.timeout = original.abortTimeout;
+  console.info = original.consoleInfo;
 }
 console.log("PASS: compact gzip complete single-batch transport, unchanged cells/ranges, >15 s explicit success, 60 s fetch/body abort, 12 s dashboard and 60 s reports; virtual clock only");

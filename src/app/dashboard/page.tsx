@@ -249,6 +249,7 @@ async function LeadDashboardRegion({ result, returnPath }: {
   returnPath: string;
 }) {
   const snapshot = readDashboardData(await result);
+  if (snapshot?.treatmentFilterUnavailable) return <LeadDashboardPanel snapshot={snapshot} />;
   if (!snapshot?.live) {
     return <DashboardRegionState title="Lead、預約及到店" failed retryHref={returnPath} message="未有可用嘅已同步資料。請按「跟 Lead Sheet 更新」。" />;
   }

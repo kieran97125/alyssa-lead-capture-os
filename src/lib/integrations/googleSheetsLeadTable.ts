@@ -12,7 +12,8 @@ import {
   type MetaLeadFormRowRewrite,
   type MetaLeadNormalizationBrand,
 } from "@/lib/integrations/metaLeadFormSheetNormalizer";
-import type { LeadSheetTreatmentAlias } from "@/lib/marketing/googleSheetsMetricParser";
+import { parseGoogleSheetDate, type LeadSheetTreatmentAlias } from "@/lib/marketing/googleSheetsMetricParser";
+import { MANUAL_ARRIVAL_DASHBOARD_START } from "@/lib/marketing/leadDashboardMath";
 
 import {
   parseLeadArrivalOutcomeAuthority, arrivalOutcomeAuthorityError,
@@ -25,6 +26,10 @@ const SYNC_MANAGED_READ_TIMEOUT_MS = 60_000;
 const SEGMENTED_SYNC_TIMEOUT_MS = 80_000;
 const SEGMENT_TIMEOUT_MS = 30_000;
 const REPORT_READ_TIMEOUT_MS = 60_000;
+const ARRIVAL_OAUTH_TIMEOUT_MS = 10_000;
+const ARRIVAL_RAW_GRID_TIMEOUT_MS = 20_000;
+const ARRIVAL_EFFECTIVE_GRID_TIMEOUT_MS = 70_000;
+const ARRIVAL_VALUES_TIMEOUT_MS = 50_000;
 const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 const DEFAULT_MAX_ROWS = 5_000;
 const MAX_LEAD_ROWS = 50_000;
@@ -35,17 +40,19 @@ const META_RAW_TAIL_LAST_COLUMN = "BN";
 const FUNNEL_EVENT_LEDGER_SHEET_NAME = "_funnel_events";
 const FUNNEL_EVENT_LEDGER_LAST_COLUMN = "P";
 const MANAGED_LEAD_RANGE_COUNT = 5;
+const MANUAL_ARRIVAL_SHEET = "到店紀錄";
+const MANUAL_ARRIVAL_FIRST_ROW = 7;
 // The native arrival layout governs these columns. Read only the fields the
 // Dashboard needs, without fetching staff remarks, customer names or revenue.
 const MANUAL_ARRIVAL_RANGES = [
-  { range: "A7:B", headers: ["品牌", "電話"] },
-  { range: "E7:H", headers: ["預約日期", "時間", "結果", "到店日期"] },
-  { range: "K7:K", headers: ["Account"] },
-  { range: "N7:O", headers: ["療程", "分店"] },
-  { range: "W7:W", headers: ["Appointment ID"] },
-  { range: "AI7:AI", headers: ["療程分類"] },
+  { startColumn: 0, range: "A7:B", headers: ["品牌", "電話"] },
+  { startColumn: 4, range: "E7:H", headers: ["預約日期", "時間", "結果", "到店日期"] },
+  { startColumn: 10, range: "K7:K", headers: ["Account"] },
+  { startColumn: 13, range: "N7:O", headers: ["療程", "分店"] },
+  { startColumn: 22, range: "W7:W", headers: ["Appointment ID"] },
+  { startColumn: 34, range: "AI7:AI", headers: ["療程分類"] },
 ] as const;
-const MANUAL_ARRIVAL_VALUE_RANGES = MANUAL_ARRIVAL_RANGES.map(({ range }) => `${quoteSheetName("到店紀錄")}!${range}`);
+const MANUAL_ARRIVAL_VALUE_RANGES = MANUAL_ARRIVAL_RANGES.map(({ range }) => `${quoteSheetName(MANUAL_ARRIVAL_SHEET)}!${range}`);
 
 type GoogleValueRange = {
   values?: unknown[][];
@@ -67,7 +74,7 @@ export type LiveLeadTable = {
   headerRow: number;
   arrivalOutcomeAuthority?: LeadArrivalOutcomeAuthority;
   pendingAppointmentAuthority?: LeadPendingAppointmentAuthority;
-  manualArrivalDashboard?: { headers: unknown[]; rows: unknown[][]; headerRow: number };
+  manualArrivalDashboard?: { headers: unknown[]; rows: unknown[][]; headerRow: number; treatmentClassification?: "raw_treatment_fallback" };
 };
 
 export type NormalizedLiveLeadTable = LiveLeadTable & {
@@ -249,6 +256,7 @@ async function batchGetValues(input: {
   spreadsheetId: string;
   ranges: string[];
   signal?: AbortSignal;
+  onResponse?: (status: number) => void;
 }) {
   const query = new URLSearchParams({
     majorDimension: "ROWS",
@@ -278,6 +286,7 @@ async function batchGetValues(input: {
     }
   );
 
+  input.onResponse?.(response.status);
   if (!response.ok) {
     if ([401, 403].includes(response.status)) {
       throw new Error(
@@ -456,14 +465,13 @@ async function boundedManagedRead<T>(read: (signal: AbortSignal) => Promise<T>, 
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let aborted: (() => void) | undefined;
+  if (signal.aborted) throw arrivalOutcomeAuthorityError("managed_read_timeout", { timeoutMs });
   try {
     const deadline = new Promise<never>((_, reject) => {
       aborted = () => reject(arrivalOutcomeAuthorityError("managed_read_timeout", { timeoutMs }));
       signal.addEventListener("abort", aborted, { once: true });
       timer = setTimeout(() => controller.abort(), timeoutMs);
-      if (signal.aborted) aborted();
     });
-    signal.throwIfAborted();
     return await Promise.race([read(signal), deadline]);
   } finally {
     if (timer) clearTimeout(timer);
@@ -554,11 +562,108 @@ function readManualArrivalDashboard(valueRanges: GoogleValueRange[]): NonNullabl
     rows: Array.from({ length: rowCount }, (_, row) => MANUAL_ARRIVAL_RANGES.flatMap(({ headers }, index) =>
       headers.map((_, column) => columns[index][row + headerOffset + 1]?.[column] ?? "")
     )),
-    headerRow: 7 + headerOffset,
+    headerRow: MANUAL_ARRIVAL_FIRST_ROW + headerOffset,
   };
 }
 
-/** Fetch attendance fields in one read-only Sheets capture for the first Dashboard publication. */
+function gridRecord(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw arrivalOutcomeAuthorityError("managed_response");
+  return value as Record<string, unknown>;
+}
+
+const RAW_ARRIVAL_FORMULA = Symbol("Raw arrival formula");
+type GridValueField = "userEnteredValue" | "effectiveValue";
+
+function gridCellValue(raw: unknown, valueField: GridValueField): string | number | boolean | typeof RAW_ARRIVAL_FORMULA {
+  const cell = gridRecord(raw);
+  if (cell[valueField] === undefined) return "";
+  const value = gridRecord(cell[valueField]);
+  const fields = Object.keys(value);
+  if (fields.length !== 1) throw arrivalOutcomeAuthorityError("managed_response");
+  if ("errorValue" in value) throw arrivalOutcomeAuthorityError("arrival_cells");
+  if (valueField === "userEnteredValue" && typeof value.formulaValue === "string" && value.formulaValue.startsWith("=")) return RAW_ARRIVAL_FORMULA;
+  if (typeof value.stringValue === "string") return value.stringValue;
+  if (typeof value.boolValue === "boolean") return value.boolValue;
+  if (typeof value.numberValue === "number" && Number.isFinite(value.numberValue)) return value.numberValue;
+  throw arrivalOutcomeAuthorityError("managed_response");
+}
+
+function readManualArrivalGrid(response: unknown, spreadsheet: string, valueField: GridValueField): GoogleValueRange[] {
+  const { spreadsheetId: responseId, sheets } = gridRecord(response);
+  if (typeof responseId === "string" && responseId !== spreadsheet) throw arrivalOutcomeAuthorityError("managed_configuration");
+  if (responseId !== spreadsheet || !Array.isArray(sheets) || sheets.length !== 1) throw arrivalOutcomeAuthorityError("managed_response");
+  const { properties, data } = gridRecord(sheets[0]);
+  const sheet = gridRecord(properties);
+  if (typeof sheet.title === "string" && sheet.title !== MANUAL_ARRIVAL_SHEET) throw arrivalOutcomeAuthorityError("managed_configuration");
+  const grid = gridRecord(sheet.gridProperties);
+  const rowCount = grid.rowCount;
+  const columnCount = grid.columnCount;
+  if (sheet.title !== MANUAL_ARRIVAL_SHEET || sheet.sheetType !== "GRID" ||
+      typeof rowCount !== "number" || !Number.isSafeInteger(rowCount) || rowCount < MANUAL_ARRIVAL_FIRST_ROW ||
+      typeof columnCount !== "number" || !Number.isSafeInteger(columnCount) ||
+      !Array.isArray(data) || data.length !== MANUAL_ARRIVAL_RANGES.length) throw arrivalOutcomeAuthorityError("managed_response");
+  const blocks = new Map<number, unknown[]>();
+  for (const entry of data) {
+    const { startRow, startColumn = 0, rowData } = gridRecord(entry);
+    const range = MANUAL_ARRIVAL_RANGES.find(range => range.startColumn === startColumn);
+    if (!range || startRow !== MANUAL_ARRIVAL_FIRST_ROW - 1 || columnCount < range.startColumn + range.headers.length ||
+        blocks.has(range.startColumn) || !Array.isArray(rowData) || rowData.length > rowCount - startRow ||
+        rowData.length > MAX_LEAD_ROWS + 2) throw arrivalOutcomeAuthorityError("managed_response");
+    blocks.set(range.startColumn, rowData);
+  }
+  return MANUAL_ARRIVAL_RANGES.map(({ startColumn, headers }) => ({ values: blocks.get(startColumn)!.map(row => {
+    const { values = [] } = gridRecord(row);
+    if (!Array.isArray(values) || values.length > headers.length) throw arrivalOutcomeAuthorityError("managed_response");
+    return values.map(value => gridCellValue(value, valueField));
+  }) }));
+}
+
+function literalArrivalDate(value: unknown): string | null {
+  if (typeof value === "string") {
+    const text = value.trim();
+    const dayFirst = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+    if (dayFirst) return parseGoogleSheetDate(`${dayFirst[3]}-${dayFirst[2]}-${dayFirst[1]}`);
+    // Only provably historical civil dates can exempt a calculated cell.
+    if (!/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(text)) return null;
+  }
+  return parseGoogleSheetDate(value);
+}
+
+function readRawManualArrivalTable(valueRanges: GoogleValueRange[]): NonNullable<LiveLeadTable["manualArrivalDashboard"]> {
+  const table = readManualArrivalDashboard(valueRanges);
+  const statusIndex = table.headers.indexOf("結果");
+  const appointmentIndex = table.headers.indexOf("預約日期");
+  const arrivalIndex = table.headers.indexOf("到店日期");
+  const categoryIndex = table.headers.indexOf("療程分類");
+  let categoryUnavailable = false;
+  const rows = table.rows.map(row => {
+    const status = row[statusIndex];
+    const normalized = typeof status === "string" ? status.trim().toLowerCase().replace(/[\s_-]+/g, " ") : "";
+    const recognized = ["已到店", "已完成", "完成療程", "show", "show up", "no show", "noshow", "未到店", "待到店"].includes(normalized);
+    const scheduledDay = literalArrivalDate(row[appointmentIndex]);
+    const arrivalDay = literalArrivalDate(row[arrivalIndex]);
+    const historical = !!scheduledDay && scheduledDay < MANUAL_ARRIVAL_DASHBOARD_START &&
+      (row[arrivalIndex] === "" || !!arrivalDay && arrivalDay < MANUAL_ARRIVAL_DASHBOARD_START);
+    if (!historical && (recognized || status === RAW_ARRIVAL_FORMULA)) {
+      if (row.some((value, column) => column !== categoryIndex && value === RAW_ARRIVAL_FORMULA)) {
+        throw arrivalOutcomeAuthorityError("managed_response", { rawComputedAuthority: 1 });
+      }
+      if (row[categoryIndex] === RAW_ARRIVAL_FORMULA) categoryUnavailable = true;
+    }
+    return row.map(value => value === RAW_ARRIVAL_FORMULA ? "" : value);
+  });
+  return { ...table, rows, ...(categoryUnavailable ? { treatmentClassification: "raw_treatment_fallback" } : {}) };
+}
+
+type ArrivalReadPhase = "oauthMs" | "rawRequestMs" | "rawBodyMs" | "rawValidationMs" | "gridRequestMs" | "gridBodyMs" | "gridValidationMs" |
+  "valuesRequestMs" | "valuesBodyMs" | "valuesValidationMs";
+const ARRIVAL_FALLBACK_REASONS = { managed_read_timeout: 1, provider_transient: 2, managed_response: 3 } as const;
+
+function arrivalTransportError(error: unknown): unknown {
+  return error instanceof TypeError || error instanceof SyntaxError ? arrivalOutcomeAuthorityError("provider_transient") : error;
+}
+
+/** Fetch the same attendance fields through the supported Sheets read transports. */
 export async function readLiveManualArrivalDashboardTable(
   configuration: LeadTableSourceConfiguration,
   options: { signal?: AbortSignal } = {},
@@ -568,26 +673,86 @@ export async function readLiveManualArrivalDashboardTable(
     throw arrivalOutcomeAuthorityError("managed_configuration");
   }
   const id = spreadsheetId(configuration);
-  return boundedManagedRead(async signal => {
-    const accessToken = await getGoogleSheetsOAuthAccessToken({ signal, recordHealth: false });
-    signal.throwIfAborted();
-    let response: Awaited<ReturnType<typeof batchGetValues>>;
+  const timings: Partial<Record<ArrivalReadPhase, number>> = {};
+  let phase: ArrivalReadPhase = "oauthMs";
+  let startedAt = Date.now();
+  let rawFallbackReason = 0;
+  let fallbackReason = 0;
+  let rawHttpStatus = 0;
+  let gridHttpStatus = 0;
+  let valuesHttpStatus = 0;
+  let succeeded = 0;
+  const advance = (next: ArrivalReadPhase) => {
+    const now = Date.now();
+    timings[phase] = now - startedAt;
+    phase = next;
+    startedAt = now;
+  };
+  try {
+    const accessToken = await boundedManagedRead(signal => getGoogleSheetsOAuthAccessToken({ signal, recordHealth: false }),
+      options.signal, ARRIVAL_OAUTH_TIMEOUT_MS);
+    const readGrid = (valueField: GridValueField) => {
+      const raw = valueField === "userEnteredValue";
+      advance(raw ? "rawRequestMs" : "gridRequestMs");
+      return boundedManagedRead(async signal => {
+        const query = new URLSearchParams({ prettyPrint: "false",
+          fields: `spreadsheetId,sheets(properties(title,sheetType,gridProperties(rowCount,columnCount)),data(startRow,startColumn,rowData(values(${valueField}))))` });
+        MANUAL_ARRIVAL_VALUE_RANGES.forEach(range => query.append("ranges", range));
+        const response = await fetch(`${GOOGLE_SHEETS_API_BASE}/${encodeURIComponent(id)}?${query}`, {
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json", "Accept-Encoding": "gzip", "User-Agent": "marketing-os (gzip)" },
+          cache: "no-store", signal,
+        });
+        signal.throwIfAborted();
+        if (raw) rawHttpStatus = response.status;
+        else gridHttpStatus = response.status;
+        if ([400, 422].includes(response.status)) throw arrivalOutcomeAuthorityError("managed_response", { httpStatus: response.status });
+        if (response.status === 429 || response.status >= 500) throw arrivalOutcomeAuthorityError("provider_transient", { httpStatus: response.status });
+        if (!response.ok) throw new Error(`未能讀取到店紀錄（HTTP ${response.status}）。`);
+        advance(raw ? "rawBodyMs" : "gridBodyMs");
+        const result: unknown = await response.json();
+        signal.throwIfAborted();
+        advance(raw ? "rawValidationMs" : "gridValidationMs");
+        const valueRanges = readManualArrivalGrid(result, id, valueField);
+        return raw ? readRawManualArrivalTable(valueRanges) : readManualArrivalDashboard(valueRanges);
+      }, options.signal, raw ? ARRIVAL_RAW_GRID_TIMEOUT_MS : ARRIVAL_EFFECTIVE_GRID_TIMEOUT_MS);
+    };
+    const fallbackCode = (rawError: unknown) => {
+      const error = arrivalTransportError(rawError);
+      if (options.signal?.aborted || !(error instanceof LeadSheetSyncError) || !(error.reason in ARRIVAL_FALLBACK_REASONS)) throw error;
+      return ARRIVAL_FALLBACK_REASONS[error.reason as keyof typeof ARRIVAL_FALLBACK_REASONS];
+    };
     try {
-      response = await batchGetValues({ accessToken, spreadsheetId: id, ranges: MANUAL_ARRIVAL_VALUE_RANGES, signal });
+      const table = await readGrid("userEnteredValue");
+      succeeded = 1;
+      return { ...table, readAt: new Date().toISOString() };
     } catch (error) {
-      if (!signal.aborted && (error instanceof TypeError || error instanceof SyntaxError)) {
-        throw arrivalOutcomeAuthorityError("provider_transient");
-      }
-      throw error;
+      rawFallbackReason = fallbackCode(error);
     }
-    signal.throwIfAborted();
-    const valueRanges = response?.valueRanges;
-    if (!Array.isArray(valueRanges) || valueRanges.length !== MANUAL_ARRIVAL_VALUE_RANGES.length ||
-        valueRanges.some(range => !Array.isArray(range?.values) || !range.values.every(Array.isArray))) {
-      throw arrivalOutcomeAuthorityError("managed_response");
+    try {
+      const table = await readGrid("effectiveValue");
+      succeeded = 1;
+      return { ...table, readAt: new Date().toISOString() };
+    } catch (error) {
+      fallbackReason = fallbackCode(error);
     }
-    return { ...readManualArrivalDashboard(valueRanges), readAt: new Date().toISOString() };
-  }, options.signal, REPORT_READ_TIMEOUT_MS);
+    advance("valuesRequestMs");
+    const table = await boundedManagedRead(async signal => {
+      const response = await batchGetValues({ accessToken, spreadsheetId: id, ranges: MANUAL_ARRIVAL_VALUE_RANGES, signal,
+        onResponse: status => { if (!signal.aborted) { valuesHttpStatus = status; advance("valuesBodyMs"); } },
+      });
+      signal.throwIfAborted();
+      advance("valuesValidationMs");
+      const valueRanges = response?.valueRanges;
+      if (!Array.isArray(valueRanges) || valueRanges.length !== MANUAL_ARRIVAL_VALUE_RANGES.length ||
+          valueRanges.some(range => !Array.isArray(range?.values) || !range.values.every(Array.isArray))) throw arrivalOutcomeAuthorityError("managed_response");
+      return readManualArrivalDashboard(valueRanges);
+    }, options.signal, ARRIVAL_VALUES_TIMEOUT_MS).catch(error => { throw arrivalTransportError(error); });
+    succeeded = 1;
+    return { ...table, readAt: new Date().toISOString() };
+  } finally {
+    timings[phase] = Date.now() - startedAt;
+    console.info("manual_arrival_google_read", { ...timings, rawFallbackReason, fallbackReason, rawHttpStatus, gridHttpStatus, valuesHttpStatus, succeeded });
+  }
 }
 
 export async function readLiveLeadTable(

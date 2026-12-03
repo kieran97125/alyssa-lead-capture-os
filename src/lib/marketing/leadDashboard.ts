@@ -67,6 +67,7 @@ export type LeadDashboardSnapshot = LeadDashboardModel & {
   diagnostics: LeadSheetPerformanceDiagnostics;
   warnings: string[];
   live: boolean;
+  treatmentFilterUnavailable?: true;
   trendSeries: PerformanceTrendSeries[];
 };
 
@@ -450,8 +451,21 @@ export async function getLeadDashboardSnapshot(
     if (source.status === "syncing") warnings.push("Lead Sheet 更新進行中，以下顯示最近一次已發布嘅資料。");
     if (source.status === "error") warnings.push("最新一輪 Lead Sheet 更新未完成，以下顯示最近一次已發布嘅資料。");
     if (parsed.rowAuditDeferred) warnings.push("Lead 數據已更新，詳細行記錄留待下次同步保存。");
-    if (!parsed.manualArrivalDashboard && filters.endDate >= MANUAL_ARRIVAL_DASHBOARD_START) {
+    if ((!parsed.manualArrivalDashboard || parsed.manualArrivalProjectionCurrent === false) && filters.endDate >= MANUAL_ARRIVAL_DASHBOARD_START) {
       warnings.push("到店紀錄會喺下一次成功同步後更新，而家顯示上一版已發布數字。");
+    }
+    if (parsed.attendanceOnly && parsed.manualArrivalCapturedAt) {
+      const time = new Intl.DateTimeFormat("zh-HK", { timeZone: "Asia/Hong_Kong", month: "short", day: "numeric",
+        hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(parsed.manualArrivalCapturedAt));
+      warnings.push(`到店紀錄已更新至 ${time}（香港時間）。Lead／Book 沿用上次核實數據。`);
+    }
+    const rawTreatmentLabels = filters.endDate >= MANUAL_ARRIVAL_DASHBOARD_START &&
+      parsed.manualArrivalDashboard?.treatmentClassification === "raw_treatment_fallback";
+    const treatmentFilterUnavailable = rawTreatmentLabels && Boolean(filters.treatment);
+    if (rawTreatmentLabels) {
+      warnings.push(treatmentFilterUnavailable
+        ? "到店療程分類未能核實。請選「全部療程」查看已核實嘅到店總數。"
+        : "到店紀錄暫按原表療程名稱顯示。療程分類仍待核實。");
     }
     const pendingRegistrationRows = parsed.diagnostics.bookingRegistrationPendingRows ?? 0;
     if (pendingRegistrationRows > 0) {
@@ -495,7 +509,8 @@ export async function getLeadDashboardSnapshot(
       }),
       diagnostics: parsed.diagnostics,
       warnings,
-      live: true,
+      live: !treatmentFilterUnavailable,
+      ...(treatmentFilterUnavailable ? { treatmentFilterUnavailable: true } : {}),
     };
   } catch (error) {
     console.warn("lead_dashboard_saved_read_failed", {

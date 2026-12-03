@@ -32,6 +32,7 @@ export type ManualArrivalDashboardFact = {
 
 export type ManualArrivalDashboardProjection = {
   facts: ManualArrivalDashboardFact[];
+  treatmentClassification?: "raw_treatment_fallback";
   diagnostics: {
     unresolvedAccountRows: number;
     unknownBrandRows: number;
@@ -112,6 +113,7 @@ export function parseManualArrivalDashboard(input: {
   brands: SheetBrandReference[];
   brandAliases?: Record<string, string>;
   leadGroups?: readonly LeadSheetLeadGroup[];
+  treatmentClassification?: ManualArrivalDashboardProjection["treatmentClassification"];
 }): ManualArrivalDashboardProjection {
   const headers = input.headers.map(text);
   const [brandCol, phoneCol, scheduleCol, timeCol, statusCol, arrivalCol, accountCol, treatmentCol, branchCol, idCol, categoryCol] =
@@ -229,5 +231,5 @@ export function parseManualArrivalDashboard(input: {
     diagnostics.duplicateRows += visit.length - 1;
     if (fact.status === "show" && fact.dateSource === "schedule") diagnostics.fallbackShowDateRows++;
   }
-  return { facts, diagnostics };
+  return { facts, diagnostics, ...(input.treatmentClassification ? { treatmentClassification: input.treatmentClassification } : {}) };
 }
