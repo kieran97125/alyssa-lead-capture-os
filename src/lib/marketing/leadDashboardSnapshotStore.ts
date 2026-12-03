@@ -15,6 +15,8 @@ import type {
 } from "@/lib/marketing/googleSheetsMetricParser";
 
 export const LEAD_DASHBOARD_SNAPSHOT_VERSION = "lead-dashboard-arrival-pending-v2";
+const MANUAL_ARRIVAL_PROJECTION_VERSION = "attendance-tab-v1";
+const SNAPSHOT_COMPLETION_FIELD = "summary_json->leadDashboardSnapshot->>sourceCompletedAt";
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 50_000;
 const unavailable = () => new Error("未有可核對嘅已儲存 Lead 資料；請按「跟 Lead Sheet 更新」。");
@@ -180,7 +182,6 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
     if (error || !source) throw unavailable();
     lastSuccess = source.last_success_at as string | null;
   }
-  const completion = "summary_json->leadDashboardSnapshot->>sourceCompletedAt";
   let query = supabase.from("lead_sheet_audit_runs")
     .select("id,status,summary_json")
     .eq("data_source_id", input.dataSourceId)
@@ -190,8 +191,8 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
   // the completed facts and the staged envelope as visible. Legacy envelopes
   // had no watermark and were published only after the old source update.
   query = timestamp(lastSuccess)
-    ? query.or(`${completion}.is.null,${completion}.lte.${new Date(lastSuccess).toISOString()}`)
-    : query.is(completion, null);
+    ? query.or(`${SNAPSHOT_COMPLETION_FIELD}.is.null,${SNAPSHOT_COMPLETION_FIELD}.lte.${new Date(lastSuccess).toISOString()}`)
+    : query.is(SNAPSHOT_COMPLETION_FIELD, null);
   const { data: run, error } = await query
     .order("completed_at", { ascending: false }).order("id", { ascending: false })
     .limit(1).maybeSingle();
@@ -233,6 +234,23 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
   }
 }
 
+/** Only a released snapshot can suppress the one-time bootstrap. */
+export async function hasPublishedManualArrivalDashboard(dataSourceId: string, lastSuccessAt: string | null): Promise<boolean> {
+  if (lastSuccessAt === null) return false;
+  if (!timestamp(lastSuccessAt)) throw unavailable();
+  const supabase = createSupabaseAdminClient();
+  const { data, error } = await supabase.from("lead_sheet_audit_runs")
+    .select("projection_version:summary_json->leadDashboardSnapshot->>manualArrivalProjectionVersion")
+    .eq("data_source_id", dataSourceId)
+    .in("status", ["baseline", "completed", "failed"])
+    .not("summary_json->leadDashboardSnapshot", "is", null)
+    .or(`${SNAPSHOT_COMPLETION_FIELD}.is.null,${SNAPSHOT_COMPLETION_FIELD}.lte.${new Date(lastSuccessAt).toISOString()}`)
+    .order("completed_at", { ascending: false }).order("id", { ascending: false })
+    .limit(1).maybeSingle();
+  if (error) throw error;
+  return record(data)?.projection_version === MANUAL_ARRIVAL_PROJECTION_VERSION;
+}
+
 // Stage a complete encrypted payload after all derived facts succeed, before
 // releasing the source lock. Its watermark becomes visible on source completion.
 export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
@@ -268,6 +286,7 @@ export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
     manualArrivalDashboard: input.manualArrivalDashboard });
   if (Buffer.byteLength(plaintext, "utf8") > MAX_SNAPSHOT_BYTES) throw unavailable();
   const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt, sourceCompletedAt: input.completedAt,
+    ...(input.manualArrivalDashboard ? { manualArrivalProjectionVersion: MANUAL_ARRIVAL_PROJECTION_VERSION } : {}),
     ...encryptLeadDashboardPayload(plaintext, aad(input.dataSourceId, input.runId)) };
   const { data: published, error: publishError } = await supabase.from("lead_sheet_audit_runs")
     .update({ summary_json: { ...summary, leadDashboardSnapshot: envelope } })

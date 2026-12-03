@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { syncAllMarketingGoogleSheets } from "@/lib/integrations/googleSheetsMarketingSync";
+import { syncAllMarketingGoogleSheets, syncManagedManualArrivalDashboardOnce } from "@/lib/integrations/googleSheetsMarketingSync";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -23,7 +23,11 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    const results = await syncAllMarketingGoogleSheets({ purpose: "scheduled" });
+    const [scheduled, arrivalBootstrap] = await Promise.all([
+      syncAllMarketingGoogleSheets({ purpose: "scheduled" }),
+      syncManagedManualArrivalDashboardOnce(),
+    ]);
+    const results = arrivalBootstrap ? [...scheduled, arrivalBootstrap] : scheduled;
     const failed = results.filter((result) => !result.ok);
     return NextResponse.json(
       {
