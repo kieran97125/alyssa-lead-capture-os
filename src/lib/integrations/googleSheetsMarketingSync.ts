@@ -19,7 +19,7 @@ import {
   recordLeadSheetAuditFailure,
   type LeadAuditCaptureResult,
 } from "@/lib/marketing/leadSheetAudit";
-import { publishLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
+import { hasPublishedManualArrivalDashboard, publishLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
 import { parseManualArrivalDashboard, type ManualArrivalDashboardProjection } from "@/lib/marketing/manualArrivalDashboard";
 import { MANUAL_ARRIVAL_DASHBOARD_START } from "@/lib/marketing/leadDashboardMath";
 import { getHkMonthContext } from "@/lib/marketing/pacing";
@@ -35,6 +35,7 @@ import {
 } from "@/lib/marketing/monthlyReportingWorkbooks";
 
 const GOOGLE_SHEETS_API_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
+const MANAGED_LEAD_SOURCE_PROFILE = "alyssa_workspace_lead_funnel";
 const DEFAULT_MAX_ROWS = 5000;
 const MAX_CONFIGURED_ROWS = 20000;
 type SyncTrace = { phase: string; readAttempts: LeadSheetReadAttempt[] };
@@ -358,14 +359,14 @@ async function collectLeadFunnelMetrics(
   configuration: Record<string, unknown>,
   brands: BrandRow[],
   throughDate: string,
-  options: { actorIdentifier?: string; startedAt: string; trace: SyncTrace }
+  options: { actorIdentifier?: string; startedAt: string; trace: SyncTrace; readOnlySource?: boolean }
 ) {
   const leadBrandAliases = stringRecord(configuration.brandAliases);
   const leadTreatmentAliases = treatmentAliases(configuration.treatmentAliases);
   const month = getHkMonthContext();
   let finalTable: LiveLeadTable | undefined;
   const { normalizedLiveTable, parsed, existingAudit, manualArrivalDashboard } = await readValidatedLeadSnapshot({
-    managed: configuration.sourceProfile === "alyssa_workspace_lead_funnel",
+    managed: configuration.sourceProfile === MANAGED_LEAD_SOURCE_PROFILE,
     attempts: options.trace.readAttempts,
     read: async () => {
       options.trace.phase = "google_read";
@@ -380,7 +381,7 @@ async function collectLeadFunnelMetrics(
       const normalizedLiveTable = await normalizeMetaLeadRowsInLiveTable({
         configuration, liveTable: rawLiveTable, brands,
         brandAliases: leadBrandAliases, treatmentAliases: leadTreatmentAliases,
-        writeBack: true,
+        writeBack: !options.readOnlySource,
       });
       const { headers, rows, headerRow } = normalizedLiveTable;
       if (normalizedLiveTable.arrivalOutcomeAuthority && !normalizedLiveTable.pendingAppointmentAuthority) {
@@ -586,7 +587,7 @@ function safeErrorMessage(error: unknown) {
 
 export async function syncMarketingDataSource(
   dataSourceId: string,
-  options: { actorIdentifier?: string } = {}
+  options: { actorIdentifier?: string; manualArrivalBootstrap?: { expectedLastSuccessAt: string | null } } = {}
 ): Promise<MarketingSyncResult> {
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase
@@ -610,13 +611,21 @@ export async function syncMarketingDataSource(
 
   const source = data as DataSourceRow;
   const configuration = source.configuration ?? {};
+  if (options.manualArrivalBootstrap && (source.provider_key !== "google_sheets" ||
+      configuration.dataset !== "lead_funnel" || configuration.sourceProfile !== MANAGED_LEAD_SOURCE_PROFILE)) {
+    return {
+      ok: false, sourceId: source.id, sourceName: source.display_name, dataset: "unknown",
+      metricRows: 0, analysisRows: 0,
+      message: "未能核實首次到店數據同步來源。", failureReason: "managed_configuration",
+    };
+  }
   let dataset = "unknown";
   const startedAt = new Date().toISOString();
   const trace: SyncTrace = { phase: "configuration", readAttempts: [] };
   let audit: LeadAuditCaptureResult | null = null;
   let auditSnapshotAttempted = false;
   const staleBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const { data: claimedSource, error: claimError } = await supabase
+  let claim = supabase
     .from("marketing_data_sources")
     .update({
       status: "syncing",
@@ -628,9 +637,17 @@ export async function syncMarketingDataSource(
     .neq("status", "paused")
     .or(
       `status.neq.syncing,last_sync_at.is.null,last_sync_at.lt.${staleBefore}`
-    )
-    .select("id")
-    .maybeSingle();
+    );
+  if (options.manualArrivalBootstrap) {
+    // The source may publish in the gap between the first marker check and
+    // this lease. Only claim the same source and publication watermark.
+    const { expectedLastSuccessAt } = options.manualArrivalBootstrap;
+    claim = claim.eq("provider_key", "google_sheets")
+      .eq("configuration->>dataset", "lead_funnel")
+      .eq("configuration->>sourceProfile", MANAGED_LEAD_SOURCE_PROFILE);
+    claim = expectedLastSuccessAt === null ? claim.is("last_success_at", null) : claim.eq("last_success_at", expectedLastSuccessAt);
+  }
+  const { data: claimedSource, error: claimError } = await claim.select("id").maybeSingle();
 
   if (claimError) {
     return {
@@ -697,6 +714,7 @@ export async function syncMarketingDataSource(
           actorIdentifier: options.actorIdentifier,
           startedAt,
           trace,
+          readOnlySource: Boolean(options.manualArrivalBootstrap),
         }
       );
       auditSnapshotAttempted = true;
@@ -843,7 +861,7 @@ export async function syncAllMarketingGoogleSheets(
   // Managed CS Lead data changes only on an explicit authorized operation.
   // Keep the scheduled route for other configured funnel sources.
   if (options.purpose === "scheduled") {
-    query = query.or("configuration->>sourceProfile.is.null,configuration->>sourceProfile.neq.alyssa_workspace_lead_funnel");
+    query = query.or(`configuration->>sourceProfile.is.null,configuration->>sourceProfile.neq.${MANAGED_LEAD_SOURCE_PROFILE}`);
   }
   const { data, error } = await query;
   if (error) throw error;
@@ -853,4 +871,24 @@ export async function syncAllMarketingGoogleSheets(
       syncMarketingDataSource(source.id, options)
     )
   );
+}
+
+/** Bootstrap the first attendance-backed snapshot through the authorized cron. */
+export async function syncManagedManualArrivalDashboardOnce(): Promise<MarketingSyncResult | null> {
+  const supabase = createSupabaseAdminClient();
+  const { data, error } = await supabase.from("marketing_data_sources")
+    .select("id,last_success_at")
+    .eq("provider_key", "google_sheets")
+    .eq("configuration->>dataset", "lead_funnel")
+    .eq("configuration->>sourceProfile", MANAGED_LEAD_SOURCE_PROFILE)
+    .neq("status", "paused")
+    .limit(2);
+  if (error) throw error;
+  if (data?.length !== 1) return null;
+  const source = data[0];
+  if (await hasPublishedManualArrivalDashboard(source.id, source.last_success_at)) return null;
+  return syncMarketingDataSource(source.id, {
+    actorIdentifier: "google_sheets_arrival_bootstrap",
+    manualArrivalBootstrap: { expectedLastSuccessAt: source.last_success_at },
+  });
 }

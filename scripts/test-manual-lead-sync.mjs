@@ -14,11 +14,13 @@ const configuration = { dataset: "lead_funnel", sourceProfile: "alyssa_workspace
 const source = { id: "synthetic-source", display_name: "Synthetic Sheet", provider_key: "google_sheets",
   brand_id: null, configuration, status: "connected", last_sync_at: null };
 let mode, events, staged, published, lastGood, requestedPurpose, lastQuery, reads, failures, diagnosticLogs;
+let bootstrapSources, markerRow, markerFilters, claimFilters, normalizationWriteBack, bootstrapInvocations;
 const originalInfo = console.info, originalWarn = console.warn, originalError = console.error;
 console.info = console.warn = console.error = (...args) => { diagnosticLogs?.push(args); };
 function reset(nextMode = "success") {
   mode = nextMode; events = []; staged = []; published = []; lastGood = "previous-good";
   reads = 0; failures = []; diagnosticLogs = [];
+  bootstrapSources = []; markerRow = null; markerFilters = null; claimFilters = null; normalizationWriteBack = [];
 }
 function database() {
   return { from(table) {
@@ -28,6 +30,9 @@ function database() {
       select() { return query; }, limit() { return query; }, order() { return query; },
       eq(...args) { filters.push(["eq", ...args]); return query; },
       neq(...args) { filters.push(["neq", ...args]); return query; },
+      in(...args) { filters.push(["in", ...args]); return query; },
+      is(...args) { filters.push(["is", ...args]); return query; },
+      not(...args) { filters.push(["not", ...args]); return query; },
       or(value) { filters.push(["or", value]); return query; },
       update(value) { operation = "update"; values = value; return query; },
       upsert(value) { operation = "upsert"; values = value; return query; },
@@ -39,13 +44,15 @@ function database() {
         if (table === "marketing_data_sources" && operation === "read") {
           if (filters.some(([kind, field]) => kind === "eq" && field === "provider_key")) {
             lastQuery = filters;
-            result.data = [];
-          } else result.data = source;
+            result.data = filters.some(([kind, field]) => kind === "eq" && field === "configuration->>sourceProfile") ? bootstrapSources : [];
+          } else result.data = mode === "bootstrap-wrong-source" ? { ...source, configuration: { ...configuration, sourceProfile: "legacy" } } : source;
         } else if (table === "brands") result.data = brands;
+        else if (table === "lead_sheet_audit_runs") { markerFilters = filters; result.data = markerRow; }
         else if (table === "marketing_data_sources" && operation === "update") {
           events.push(values.status === "syncing" ? "claim" : `source:${values.status}`);
           result.data = { id: source.id };
-          if (mode === "busy" && values.status === "syncing") result.data = null;
+          if (values.status === "syncing") claimFilters = filters;
+          if (["busy", "bootstrap-lease-race"].includes(mode) && values.status === "syncing") result.data = null;
           if (mode === "fail-source-completion" && values.status === "connected") result.error = new Error("Synthetic completion failure");
           else if (["connected", "warning"].includes(values.status)) {
             assert.equal(staged.length, 1, "Publishing must finish before releasing the sync lease");
@@ -86,7 +93,10 @@ const mocks = {
       return { headers, rows, headerRow: 1, manualArrivalDashboard,
         arrivalOutcomeAuthority: makeAuthority(mode === "bad-coverage" || mode === "transient-coverage" && reads === 1), pendingAppointmentAuthority: mode === "missing-pending" ? undefined : makePendingAuthority() };
     },
-    normalizeMetaLeadRowsInLiveTable: async ({ liveTable }) => ({ ...liveTable, normalizedMetaLeadRows: 0, normalizationWriteBackOk: true }),
+    normalizeMetaLeadRowsInLiveTable: async ({ liveTable, writeBack }) => {
+      normalizationWriteBack.push(writeBack);
+      return { ...liveTable, normalizedMetaLeadRows: 0, normalizationWriteBackOk: true };
+    },
   },
   "@/lib/marketing/leadSheetAudit": {
     captureLeadSheetAuditSnapshot: async () => {
@@ -104,6 +114,7 @@ const mocks = {
     recordLeadSheetAuditFailure: async (input) => { events.push("audit-failure"); failures.push(input); },
   },
   "@/lib/marketing/leadDashboardSnapshotStore": {
+    hasPublishedManualArrivalDashboard: (...args) => load("src/lib/marketing/leadDashboardSnapshotStore.ts").hasPublishedManualArrivalDashboard(...args),
     publishLeadDashboardSnapshot: async (input) => {
       events.push("publish");
       assert.ok(events.indexOf("daily") < events.indexOf("publish"));
@@ -198,19 +209,66 @@ assert.ok(lastQuery.some(([kind, value]) => kind === "or" && value === "configur
 await sync.syncAllMarketingGoogleSheets({ purpose: "manual" });
 assert.ok(!lastQuery.some(([kind]) => kind === "or"), "Explicit manual updates may still select the managed source");
 
+reset();
+assert.equal(await sync.syncManagedManualArrivalDashboardOnce(), null, "There is no first sync without the exact managed source");
+assert.deepEqual(lastQuery, [
+  ["eq", "provider_key", "google_sheets"], ["eq", "configuration->>dataset", "lead_funnel"],
+  ["eq", "configuration->>sourceProfile", "alyssa_workspace_lead_funnel"], ["neq", "status", "paused"],
+]);
+bootstrapSources = [{ id: source.id, last_success_at: null }, { id: "different-source", last_success_at: null }];
+assert.equal(await sync.syncManagedManualArrivalDashboardOnce(), null, "Ambiguous managed sources must not claim a sync");
+assert.deepEqual(events, []);
+
+const existingWatermark = "2026-12-03T02:44:06.359Z";
+const bootstrapSource = { id: source.id, last_success_at: existingWatermark };
+reset();
+bootstrapSources = [bootstrapSource];
+markerRow = { projection_version: "attendance-tab-v1" };
+assert.equal(await sync.syncManagedManualArrivalDashboardOnce(), null, "A released arrival projection makes the cron a no-op for this source");
+assert.ok(markerFilters.some(([kind, value]) => kind === "or" && value.includes(`sourceCompletedAt.lte.${existingWatermark}`)), "A staged snapshot beyond the source completion watermark is not released");
+assert.deepEqual(events, []);
+
+reset();
+bootstrapSources = [bootstrapSource];
+assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok);
+assert.ok(claimFilters.some(([kind, key, value]) => kind === "eq" && key === "last_success_at" && value === existingWatermark));
+assert.deepEqual(normalizationWriteBack, [false], "The authorized bootstrap never writes to the Google source");
+assert.equal(published.length, 1);
+
+reset("bootstrap-lease-race");
+bootstrapSources = [bootstrapSource];
+assert.equal((await sync.syncManagedManualArrivalDashboardOnce()).failureReason, "sync_busy");
+assert.deepEqual(events, ["claim"], "Another snapshot publication between the cutover check and claim stops the read and writes");
+
+reset("bootstrap-wrong-source");
+bootstrapSources = [bootstrapSource];
+assert.equal((await sync.syncManagedManualArrivalDashboardOnce()).failureReason, "managed_configuration");
+assert.deepEqual(events, [], "Recheck managed source ownership immediately before the write-capable lease");
+
+reset();
+bootstrapSources = [{ id: source.id, last_success_at: null }];
+assert.ok((await sync.syncManagedManualArrivalDashboardOnce()).ok);
+assert.ok(claimFilters.some(([kind, key, value]) => kind === "is" && key === "last_success_at" && value === null));
+
 // The authenticated cron must opt into the scheduled exclusion; unauthenticated
 // requests must never reach any sync coordinator.
 mocks["@/lib/integrations/googleSheetsMarketingSync"] = {
   syncAllMarketingGoogleSheets: async (options) => { requestedPurpose = options.purpose; return []; },
+  syncManagedManualArrivalDashboardOnce: async () => { bootstrapInvocations++; return null; },
 };
 const route = load("src/app/api/cron/marketing-data-sources/route.ts");
 const priorSecret = process.env.CRON_SECRET;
 process.env.CRON_SECRET = "synthetic-cron-secret";
 try {
+  bootstrapInvocations = 0;
   assert.equal((await route.GET({ headers: new Headers() })).status, 401);
   assert.equal(requestedPurpose, undefined);
-  assert.equal((await route.GET({ headers: new Headers({ authorization: "Bearer synthetic-cron-secret" }) })).status, 200);
+  assert.equal(bootstrapInvocations, 0);
+  const authorized = await route.GET({ headers: new Headers({ authorization: "Bearer synthetic-cron-secret" }) });
+  assert.equal(authorized.status, 200);
+  assert.equal(authorized.body.sourceCount, 0);
   assert.equal(requestedPurpose, "scheduled");
+  assert.equal(bootstrapInvocations, 1);
 } finally {
   if (priorSecret === undefined) delete process.env.CRON_SECRET;
   else process.env.CRON_SECRET = priorSecret;
