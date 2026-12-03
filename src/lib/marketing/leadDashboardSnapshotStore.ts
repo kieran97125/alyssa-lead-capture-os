@@ -15,7 +15,7 @@ import type {
 } from "@/lib/marketing/googleSheetsMetricParser";
 
 export const LEAD_DASHBOARD_SNAPSHOT_VERSION = "lead-dashboard-arrival-pending-v2";
-const MANUAL_ARRIVAL_PROJECTION_VERSION = "attendance-tab-v1";
+const MANUAL_ARRIVAL_PROJECTION_VERSION = "attendance-tab-v2";
 const SNAPSHOT_COMPLETION_FIELD = "summary_json->leadDashboardSnapshot->>sourceCompletedAt";
 const MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 50_000;

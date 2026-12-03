@@ -170,8 +170,11 @@ export function parseManualArrivalDashboard(input: {
           lead.appointmentDate === appointmentDate && (!lead.appointmentTime || !appointmentTime ||
             normalizeTime(lead.appointmentTime) === appointmentTime)))
       : allowedAccounts;
-    const account = hasAccount ? allowedAccounts.find(value => value.id === explicit?.id) :
-      matchingAccounts.length === 1 ? matchingAccounts[0] : undefined;
+    // The visible Brand identifies the Account when it has one valid owner.
+    // Manual copies can leave another Account in the workbook's hidden column.
+    const account = allowedAccounts.length === 1 ? allowedAccounts[0] :
+      hasAccount ? allowedAccounts.find(value => value.id === explicit?.id) :
+        matchingAccounts.length === 1 ? matchingAccounts[0] : undefined;
     if (!account) { diagnostics.unresolvedAccountRows++; return; }
 
     const slot = appointmentDate ?? eventDate;
