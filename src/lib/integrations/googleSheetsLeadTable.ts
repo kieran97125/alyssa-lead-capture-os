@@ -45,6 +45,7 @@ const MANUAL_ARRIVAL_RANGES = [
   { range: "W7:W", headers: ["Appointment ID"] },
   { range: "AI7:AI", headers: ["療程分類"] },
 ] as const;
+const MANUAL_ARRIVAL_VALUE_RANGES = MANUAL_ARRIVAL_RANGES.map(({ range }) => `${quoteSheetName("到店紀錄")}!${range}`);
 
 type GoogleValueRange = {
   values?: unknown[][];
@@ -557,6 +558,38 @@ function readManualArrivalDashboard(valueRanges: GoogleValueRange[]): NonNullabl
   };
 }
 
+/** Fetch attendance fields in one read-only Sheets capture for the first Dashboard publication. */
+export async function readLiveManualArrivalDashboardTable(
+  configuration: LeadTableSourceConfiguration,
+  options: { signal?: AbortSignal } = {},
+): Promise<NonNullable<LiveLeadTable["manualArrivalDashboard"]> & { readAt: string }> {
+  if (configuration.sourceProfile !== MANAGED_PROFILE || configuration.headerRow !== 1 ||
+      tabName(configuration) !== "lead" || configuration.maxRows !== 30_000) {
+    throw arrivalOutcomeAuthorityError("managed_configuration");
+  }
+  const id = spreadsheetId(configuration);
+  return boundedManagedRead(async signal => {
+    const accessToken = await getGoogleSheetsOAuthAccessToken({ signal, recordHealth: false });
+    signal.throwIfAborted();
+    let response: Awaited<ReturnType<typeof batchGetValues>>;
+    try {
+      response = await batchGetValues({ accessToken, spreadsheetId: id, ranges: MANUAL_ARRIVAL_VALUE_RANGES, signal });
+    } catch (error) {
+      if (!signal.aborted && (error instanceof TypeError || error instanceof SyntaxError)) {
+        throw arrivalOutcomeAuthorityError("provider_transient");
+      }
+      throw error;
+    }
+    signal.throwIfAborted();
+    const valueRanges = response?.valueRanges;
+    if (!Array.isArray(valueRanges) || valueRanges.length !== MANUAL_ARRIVAL_VALUE_RANGES.length ||
+        valueRanges.some(range => !Array.isArray(range?.values) || !range.values.every(Array.isArray))) {
+      throw arrivalOutcomeAuthorityError("managed_response");
+    }
+    return { ...readManualArrivalDashboard(valueRanges), readAt: new Date().toISOString() };
+  }, options.signal, REPORT_READ_TIMEOUT_MS);
+}
+
 export async function readLiveLeadTable(
   configuration: LeadTableSourceConfiguration,
   options: { readOnly?: boolean; signal?: AbortSignal; versionedSegments?: boolean; includeManualArrivalDashboard?: boolean } = {}
@@ -595,7 +628,7 @@ export async function readLiveLeadTable(
       `${quoteSheetName(sourceTabName)}!A${headerRow}:${lastColumn}${headerRow}`,
       `${quoteSheetName(sourceTabName)}!A${headerRow + 1}:${lastColumn}${maxRows}`,
       ...(managed ? ["'_funnel_metrics'!A1:L30000", "'_metric_identity_bridge'!A1:H30000", "'_appointment_registry'!A1:AA30000"] : []),
-      ...(includeManualArrival ? MANUAL_ARRIVAL_RANGES.map(({ range }) => `${quoteSheetName("到店紀錄")}!${range}`) : []),
+      ...(includeManualArrival ? MANUAL_ARRIVAL_VALUE_RANGES : []),
     ];
     const read = (readSignal?: AbortSignal) => batchGetValues({
       accessToken,

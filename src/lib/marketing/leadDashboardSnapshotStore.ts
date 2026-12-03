@@ -199,8 +199,8 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
   if (error || !run) throw unavailable();
   try {
     const summary = record(run.summary_json);
-    const rowAuditDeferred = run.status === "failed";
-    if (rowAuditDeferred && summary?.dashboardPublicationOnly !== true) throw unavailable();
+    const publicationOnly = run.status === "failed";
+    if (publicationOnly && summary?.dashboardPublicationOnly !== true) throw unavailable();
     const envelope = record(summary?.leadDashboardSnapshot);
     if (envelope?.version !== LEAD_DASHBOARD_SNAPSHOT_VERSION || !timestamp(envelope.publishedAt) ||
         !["keyVersion", "ciphertext", "iv", "authTag"].every((key) => typeof envelope[key] === "string") ||
@@ -216,6 +216,18 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
           (typeof payload.completedThroughDate !== "string" || !isoDate(payload.completedThroughDate))) throw unavailable();
     validateLeadDashboardSavedGroups(payload.parsed, input.brands);
     if (payload.manualArrivalDashboard !== undefined) validateManualArrivalDashboard(payload.manualArrivalDashboard, input.brands);
+    let loadedAt = envelope.publishedAt;
+    if (payload.arrivalOnly !== undefined) {
+      const arrivalOnly = record(payload.arrivalOnly);
+      if (!publicationOnly || !arrivalOnly || !timestamp(arrivalOnly.leadPublishedAt) ||
+          !timestamp(arrivalOnly.attendanceCapturedAt) || !timestamp(payload.sourceCompletedAt) ||
+          Date.parse(payload.capturedAt) > Date.parse(arrivalOnly.leadPublishedAt) ||
+          Date.parse(arrivalOnly.leadPublishedAt) > Date.parse(arrivalOnly.attendanceCapturedAt) ||
+          Date.parse(arrivalOnly.attendanceCapturedAt) > Date.parse(envelope.publishedAt) ||
+          envelope.manualArrivalProjectionVersion !== MANUAL_ARRIVAL_PROJECTION_VERSION ||
+          payload.manualArrivalDashboard === undefined) throw unavailable();
+      loadedAt = arrivalOnly.leadPublishedAt;
+    }
     const parsed = payload.parsed;
     // A producer release omitted the top-level marker but retained the verified
     // per-group status projection. Recover only complete, validated nonempty
@@ -224,11 +236,11 @@ export async function readPublishedLeadDashboardSnapshot(input: SnapshotContext 
       parsed.groups.length > 0 && parsed.groups.every(group => group.appointmentStatus !== undefined);
     return { ...parsed,
       ...(recoverStatusProjection ? { appointmentStatusProjection: "current-appointment-v1" as const } : {}),
-      loadedAt: envelope.publishedAt,
+      loadedAt,
       capturedAt: payload.capturedAt,
       ...(typeof payload.completedThroughDate === "string" ? { completedThroughDate: payload.completedThroughDate } : {}),
       ...(payload.manualArrivalDashboard !== undefined ? { manualArrivalDashboard: payload.manualArrivalDashboard } : {}),
-      rowAuditDeferred };
+      rowAuditDeferred: publicationOnly && payload.arrivalOnly === undefined };
   } catch {
     throw unavailable();
   }
@@ -258,34 +270,65 @@ export async function publishLeadDashboardSnapshot(input: SnapshotContext & {
   startedAt: string;
   completedAt: string;
   capturedAt: string;
+} & ({
+  arrivalOnly?: undefined;
   completedThroughDate: string;
   parsed: ParsedLeadSheetGroups;
   manualArrivalDashboard?: ManualArrivalDashboardProjection;
-}): Promise<void> {
-  validateLeadDashboardSavedGroups(input.parsed, input.brands);
+} | {
+  arrivalOnly: { lastSuccessAt: string };
+  manualArrivalDashboard: ManualArrivalDashboardProjection;
+})): Promise<void> {
   if (input.manualArrivalDashboard !== undefined) validateManualArrivalDashboard(input.manualArrivalDashboard, input.brands);
   if (!timestamp(input.capturedAt) || !timestamp(input.completedAt) || !timestamp(input.startedAt) ||
-      !isoDate(input.completedThroughDate) || Date.parse(input.completedAt) < Date.parse(input.startedAt)) throw unavailable();
+      Date.parse(input.completedAt) < Date.parse(input.startedAt)) throw unavailable();
+  const expectedWatermark = input.arrivalOnly?.lastSuccessAt;
+  if (input.arrivalOnly && (!timestamp(expectedWatermark) || input.manualArrivalDashboard === undefined ||
+      Date.parse(expectedWatermark) > Date.parse(input.startedAt) ||
+      Date.parse(input.capturedAt) < Date.parse(input.startedAt) || Date.parse(input.capturedAt) > Date.parse(input.completedAt))) throw unavailable();
   const supabase = createSupabaseAdminClient();
-  const { data: source, error: sourceError } = await supabase.from("marketing_data_sources")
-    .select("id,configuration,status,last_sync_at").eq("id", input.dataSourceId).single();
-  if (sourceError || !source || source.status !== "syncing" ||
-      !timestamp(source.last_sync_at) || Date.parse(source.last_sync_at) !== Date.parse(input.startedAt) ||
-      leadDashboardSnapshotFingerprint({ ...input, configuration: source.configuration }) !== leadDashboardSnapshotFingerprint(input)) throw unavailable();
+  const fingerprint = leadDashboardSnapshotFingerprint(input);
+  const checkSource = async () => {
+    const { data: source, error: sourceError } = await supabase.from("marketing_data_sources")
+      .select("id,configuration,status,last_sync_at,last_success_at").eq("id", input.dataSourceId).single();
+    if (sourceError || !source || source.status !== "syncing" ||
+        !timestamp(source.last_sync_at) || Date.parse(source.last_sync_at) !== Date.parse(input.startedAt) ||
+        leadDashboardSnapshotFingerprint({ ...input, configuration: source.configuration }) !== fingerprint ||
+        (expectedWatermark !== undefined && (!timestamp(source.last_success_at) ||
+          Date.parse(source.last_success_at) !== Date.parse(expectedWatermark)))) throw unavailable();
+  };
+  await checkSource();
   const { data: run, error } = await supabase.from("lead_sheet_audit_runs")
     .select("id,status,started_at,summary_json").eq("id", input.runId).eq("data_source_id", input.dataSourceId)
     .in("status", ["baseline", "completed", "failed"]).single();
   const summary = record(run?.summary_json);
   if (error || !run || !summary || summary.leadDashboardSnapshot || !timestamp(run.started_at) ||
       Date.parse(run.started_at) !== Date.parse(input.startedAt) ||
-      (run.status === "failed" && summary.dashboardPublicationOnly !== true)) throw unavailable();
+      (run.status === "failed" && summary.dashboardPublicationOnly !== true) ||
+      (input.arrivalOnly && run.status !== "failed")) throw unavailable();
+  let payload: { capturedAt: string; sourceCompletedAt: string; completedThroughDate?: string; parsed: ParsedLeadSheetGroups;
+    arrivalOnly?: { leadPublishedAt: string; attendanceCapturedAt: string } };
+  if (input.arrivalOnly) {
+    const prior = await readPublishedLeadDashboardSnapshot({ ...input, lastSuccessAt: input.arrivalOnly.lastSuccessAt });
+    if (Date.parse(prior.capturedAt) > Date.parse(prior.loadedAt) || Date.parse(prior.loadedAt) > Date.parse(input.capturedAt)) throw unavailable();
+    payload = { capturedAt: prior.capturedAt, sourceCompletedAt: new Date(input.arrivalOnly.lastSuccessAt).toISOString(),
+      completedThroughDate: prior.completedThroughDate,
+      parsed: { groups: prior.groups, diagnostics: prior.diagnostics,
+        ...(prior.appointmentStatusProjection ? { appointmentStatusProjection: prior.appointmentStatusProjection } : {}) },
+      arrivalOnly: { leadPublishedAt: prior.loadedAt, attendanceCapturedAt: input.capturedAt } };
+    await checkSource();
+  } else {
+    if (!isoDate(input.completedThroughDate)) throw unavailable();
+    validateLeadDashboardSavedGroups(input.parsed, input.brands);
+    payload = { capturedAt: input.capturedAt, sourceCompletedAt: input.completedAt,
+      completedThroughDate: input.completedThroughDate, parsed: input.parsed };
+  }
   const publishedAt = new Date().toISOString();
   const plaintext = JSON.stringify({ version: LEAD_DASHBOARD_SNAPSHOT_VERSION,
-    fingerprint: leadDashboardSnapshotFingerprint(input), capturedAt: input.capturedAt, publishedAt,
-    sourceCompletedAt: input.completedAt, completedThroughDate: input.completedThroughDate, parsed: input.parsed,
+    fingerprint, publishedAt, ...payload,
     manualArrivalDashboard: input.manualArrivalDashboard });
   if (Buffer.byteLength(plaintext, "utf8") > MAX_SNAPSHOT_BYTES) throw unavailable();
-  const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt, sourceCompletedAt: input.completedAt,
+  const envelope = { version: LEAD_DASHBOARD_SNAPSHOT_VERSION, publishedAt, sourceCompletedAt: payload.sourceCompletedAt,
     ...(input.manualArrivalDashboard ? { manualArrivalProjectionVersion: MANUAL_ARRIVAL_PROJECTION_VERSION } : {}),
     ...encryptLeadDashboardPayload(plaintext, aad(input.dataSourceId, input.runId)) };
   const { data: published, error: publishError } = await supabase.from("lead_sheet_audit_runs")

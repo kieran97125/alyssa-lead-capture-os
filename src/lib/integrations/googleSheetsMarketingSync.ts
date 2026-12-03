@@ -9,6 +9,7 @@ import { getGoogleSheetsOAuthAccessToken } from "@/lib/integrations/googleSheets
 import {
   normalizeMetaLeadRowsInLiveTable,
   readLiveLeadTable,
+  readLiveManualArrivalDashboardTable,
   locatePendingBookingRows,
   type LiveLeadTable,
 } from "@/lib/integrations/googleSheetsLeadTable";
@@ -19,7 +20,7 @@ import {
   recordLeadSheetAuditFailure,
   type LeadAuditCaptureResult,
 } from "@/lib/marketing/leadSheetAudit";
-import { hasPublishedManualArrivalDashboard, publishLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
+import { hasPublishedManualArrivalDashboard, publishLeadDashboardSnapshot, readPublishedLeadDashboardSnapshot } from "@/lib/marketing/leadDashboardSnapshotStore";
 import { parseManualArrivalDashboard, type ManualArrivalDashboardProjection } from "@/lib/marketing/manualArrivalDashboard";
 import { MANUAL_ARRIVAL_DASHBOARD_START } from "@/lib/marketing/leadDashboardMath";
 import { getHkMonthContext } from "@/lib/marketing/pacing";
@@ -587,7 +588,7 @@ function safeErrorMessage(error: unknown) {
 
 export async function syncMarketingDataSource(
   dataSourceId: string,
-  options: { actorIdentifier?: string; manualArrivalBootstrap?: { expectedLastSuccessAt: string | null } } = {}
+  options: { actorIdentifier?: string; manualArrivalBootstrap?: { expectedLastSuccessAt: string | null; arrivalOnly?: boolean } } = {}
 ): Promise<MarketingSyncResult> {
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase
@@ -691,6 +692,51 @@ export async function syncMarketingDataSource(
       .order("name", { ascending: true });
     if (brandError) throw brandError;
     const brands = (brandData ?? []) as BrandRow[];
+    const bootstrap = options.manualArrivalBootstrap;
+    if (bootstrap?.arrivalOnly && bootstrap.expectedLastSuccessAt) {
+      const lastSuccessAt = bootstrap.expectedLastSuccessAt;
+      const context = { dataSourceId: source.id, configuration, brands };
+      let projection: ManualArrivalDashboardProjection | undefined;
+      if (!await hasPublishedManualArrivalDashboard(source.id, lastSuccessAt)) {
+        trace.phase = "google_read";
+        const [table, saved] = await Promise.all([
+          readLiveManualArrivalDashboardTable(configuration),
+          readPublishedLeadDashboardSnapshot({ ...context, lastSuccessAt }),
+        ]);
+        trace.phase = "projection_validation";
+        projection = parseManualArrivalDashboard({ ...table, brands,
+          brandAliases: stringRecord(configuration.brandAliases), leadGroups: saved.groups });
+        trace.phase = "snapshot_publication";
+        audit = await deferLeadSheetAuditForDashboard({ dataSourceId: source.id, startedAt, actorIdentifier: options.actorIdentifier });
+        auditSnapshotAttempted = true;
+        await publishLeadDashboardSnapshot({ ...context, startedAt, runId: audit.runId,
+          completedAt: new Date().toISOString(), capturedAt: table.readAt,
+          manualArrivalDashboard: projection, arrivalOnly: { lastSuccessAt } });
+      }
+      trace.phase = "source_completion";
+      const finishedAt = new Date().toISOString();
+      const { data: finished, error: finishError } = await supabase.from("marketing_data_sources")
+        .update({ status: "warning", last_sync_at: finishedAt, updated_at: finishedAt, last_error_summary: null })
+        .eq("id", source.id).eq("status", "syncing").eq("last_sync_at", startedAt).eq("last_success_at", lastSuccessAt)
+        .select("id").single();
+      if (finishError || !finished) throw finishError || new Error("到店紀錄已核對，資料來源同步鎖需要重新確認。");
+      if (projection) {
+        try {
+          await supabase.from("marketing_command_center_audit").insert({
+            actor_email: options.actorIdentifier || "google_sheets_sync",
+            action: "data_source.synced", entity_type: "marketing_data_source", entity_id: source.id, brand_id: source.brand_id,
+            after_json: { dataset, metricRows: 0, treatmentMetricRows: 0, scope: "manual_arrival_only",
+              manualArrivalDashboard: { diagnostics: projection.diagnostics,
+                currentMonth: currentMonthArrivalTotals(projection, getHkMonthContext().today) },
+              auditRunId: audit?.runId ?? null },
+          });
+        } catch {
+          console.warn("marketing_sync_completion_log_unavailable");
+        }
+      }
+      return { ok: true, sourceId: source.id, sourceName: source.display_name, dataset,
+        metricRows: 0, analysisRows: 0, message: "到店紀錄已更新。" };
+    }
     const throughDate = getHkMonthContext().throughDate;
     let metrics: DailyMetricUpsert[];
     let treatmentMetrics: TreatmentPerformanceMetricUpsert[] = [];
@@ -877,7 +923,7 @@ export async function syncAllMarketingGoogleSheets(
 export async function syncManagedManualArrivalDashboardOnce(): Promise<MarketingSyncResult | null> {
   const supabase = createSupabaseAdminClient();
   const { data, error } = await supabase.from("marketing_data_sources")
-    .select("id,last_success_at")
+    .select("id,last_success_at,last_error_summary")
     .eq("provider_key", "google_sheets")
     .eq("configuration->>dataset", "lead_funnel")
     .eq("configuration->>sourceProfile", MANAGED_LEAD_SOURCE_PROFILE)
@@ -889,6 +935,8 @@ export async function syncManagedManualArrivalDashboardOnce(): Promise<Marketing
   if (await hasPublishedManualArrivalDashboard(source.id, source.last_success_at)) return null;
   return syncMarketingDataSource(source.id, {
     actorIdentifier: "google_sheets_arrival_bootstrap",
-    manualArrivalBootstrap: { expectedLastSuccessAt: source.last_success_at },
+    manualArrivalBootstrap: { expectedLastSuccessAt: source.last_success_at,
+      arrivalOnly: !!source.last_success_at && typeof source.last_error_summary === "string" &&
+        /^Google Sheet 讀取逾時/.test(source.last_error_summary) },
   });
 }
