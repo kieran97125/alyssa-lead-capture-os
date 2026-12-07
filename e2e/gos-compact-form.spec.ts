@@ -120,7 +120,7 @@ function pixelConfiguredForm() {
   };
 }
 
-function redirectConfiguredForm(treatment = "strawberry-hydrating", value = 228) {
+function redirectConfiguredForm() {
   const config = publicFormConfig();
 
   return {
@@ -128,10 +128,10 @@ function redirectConfiguredForm(treatment = "strawberry-hydrating", value = 228)
     form: {
       ...config.form,
       conversion_mode: "thank_you_redirect",
-      success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=${treatment}&value=${value}`,
+      success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=strawberry-hydrating&value=228`,
     },
-    treatments: [{ ...config.treatments[0], slug: treatment }],
-    packages: [{ ...config.packages[0], promo_price: value, payment_required: true }],
+    treatments: [{ ...config.treatments[0], name: "士多啤梨皇牌水漾淨肌", slug: "strawberry-hydrating" }],
+    packages: [{ ...config.packages[0], name: "士多啤梨皇牌水漾淨肌｜1次", promo_price: 228, payment_required: true }],
   };
 }
 
@@ -627,22 +627,6 @@ test("GOS online registration prepares for payment and uses the official thank-y
   expect(redirectUrl.searchParams.get("form_id")).toBe(formId);
   expect(redirectUrl.searchParams.get("value")).toBe("228");
 });
-
-for (const [treatment, value] of [["wart-mole-removal", 198], ["laser-hair-removal", 1390]] as const) {
-  test(`GOS ${treatment} HK$${value} permits registration without promising online payment`, async ({ page }) => {
-    await page.route(`**/api/public/forms/${formToken}`, async (route) => {
-      await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify(redirectConfiguredForm(treatment, value)),
-      });
-    });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/embed/${formToken}?brand=gos-beauty&form_id=${formId}`);
-    await expect(page.getByLabel("預約日期")).toBeVisible();
-    await expect(page.getByRole("button", { name: "提交預約 →" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "提交登記・下一步付款" })).toHaveCount(0);
-  });
-}
 
 for (const cached of [false, true]) {
   test(`GOS enquiry submits without an appointment with ${cached ? "previously cached" : "current"} config`, async ({ page }) => {

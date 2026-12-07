@@ -8,7 +8,7 @@ const config = (overrides = {}) => ({
   ok: true,
   form: { id: "current-form", public_form_token: "stable-token", default_treatment_id: "t", default_package_id: "p", default_branch_id: "b", allowed_domains: ["https://www.alyssa.hk"], conversion_mode: "form_submit_pixel", ...overrides.form },
   brand: { id: "brand", name: "Current Brand", slug: "alyssa", meta_pixel_id: "22222222", meta_pixel_pageview_on_embed: true, ...overrides.brand },
-  treatments: [{ id: "t", name: "Verified treatment" }],
+  treatments: [{ id: "t", name: "Verified treatment", ...overrides.treatment }],
   packages: [{ id: "p", name: "Verified offer", treatment_id: "t", promo_price: 588, original_price: 1888, currency: "HKD", ...overrides.package }],
   branches: [{ id: "b", name: "Verified branch", is_default: true }],
 });
@@ -102,6 +102,28 @@ try {
   const missingPreview = harness({ previewMode: true, initialConfig: undefined }); await missingPreview.flush();
   assert.deepEqual(missingPreview.calls.fetch, [], "Preview with unavailable configuration remains inert");
 
+  for (const [treatment, price, redirectPrice, paymentRequired, onlinePayment] of [
+    ["strawberry-hydrating", 228, 228, true, true],
+    ["strawberry-hydrating", 228, 588, true, false],
+    ["strawberry-hydrating", 228, 228, false, false],
+    ["wart-mole-removal", 198, 198, true, false],
+    ["laser-hair-removal", 1390, 1390, true, false],
+  ]) {
+    const paymentForm = config({
+      brand: { slug: "gos-beauty" },
+      form: { conversion_mode: "thank_you_redirect", success_redirect_url: `https://www.gosbeauty.com/thank-you?submitted=1&treatment=${treatment}&value=${redirectPrice}` },
+      treatment: { slug: treatment },
+      package: { promo_price: price, payment_required: paymentRequired },
+    });
+    const form = harness({ initialConfig: paymentForm });
+    await form.flush();
+    const date = form.nodes().find(node => node.type?.name === "GosDateField");
+    const time = form.nodes().find(node => node.type?.name === "GosTimeField");
+    assert.equal(date.props.label, onlinePayment ? "偏好日期" : "預約日期");
+    assert.equal(time.props.label, onlinePayment ? "偏好時間" : "預約時間");
+    assert.ok(form.find("button", props => props.children === (onlinePayment ? "提交登記・下一步付款" : "提交預約  →")));
+  }
+
   const live = harness(); await live.flush();
   const handshake = live.calls.messages.find(([data]) => data.type === "launchhub:form-config");
   assert.equal(handshake[1], "https://www.alyssa.hk");
@@ -166,4 +188,4 @@ try {
 } finally {
   for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; }
 }
-console.log("PASS: actual PublicLeadForm preview is inert; verified config overrides stale installed props; current and nested Wix attribution work; accepted conversion mode/value/currency control redirects and Pixel completions; explicit zero stays neutral.");
+console.log("PASS: actual PublicLeadForm preview is inert; GOS payment wording respects the configured offer and consultation rules; verified config overrides stale installed props; current and nested Wix attribution work; accepted conversion mode/value/currency control redirects and Pixel completions; explicit zero stays neutral.");

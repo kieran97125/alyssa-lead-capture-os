@@ -4,4 +4,4 @@ The compact form displays preference labels and the next payment step when a GOS
 
 The registration payload, confirmation route, conversion event, price, legal consent and appointment selection remain unchanged. Wix owns the payment instructions on the confirmation page.
 
-The compact form Playwright suite exercises the paid handoff, the wart exception and an in-store-priced offer. Revert the form component and matching fixture changes together to roll back. The change requires no configuration or database updates.
+The compact form Playwright suite exercises the paid handoff at phone width. The public form runtime contract covers the wart exception, in-store pricing, and mismatches between the selected offer and its redirect. Revert the form component and matching fixture changes together to roll back. The change requires no configuration or database updates.
