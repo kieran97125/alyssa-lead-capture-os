@@ -1314,6 +1314,25 @@ export function PublicLeadForm({
     publicForm.successRedirectUrl || "";
   const configuredValue = packageValue(selectedPackage);
   const configuredCurrency = conversionCurrency(selectedPackage?.currency);
+  const gosPaymentParams =
+    brand.slug === "gos-beauty" && effectiveConversionMode === "thank_you_redirect"
+      ? sanitizeSuccessRedirectUrl(effectiveSuccessRedirectUrl, brand.slug)?.searchParams
+      : undefined;
+  // GOS permits in-person wart consultations and collects purchases above HK$1,000 in-store.
+  // The fixed online handoff must match the selected offer before promising payment as the next step.
+  const requiresGosOnlinePayment = Boolean(
+    !isGeneralEnquiry && selectedPackage?.paymentRequired &&
+    selectedTreatment?.slug && selectedTreatment.slug !== "wart-mole-removal" &&
+    configuredCurrency === "HKD" && configuredValue > 0 && configuredValue <= 1000 &&
+    gosPaymentParams?.get("submitted") === "1" &&
+    gosPaymentParams.get("treatment") === selectedTreatment.slug &&
+    Number(gosPaymentParams.get("value")) === configuredValue
+  );
+  const gosDateLabel = requiresGosOnlinePayment ? "偏好日期" : "預約日期";
+  const gosTimeLabel = requiresGosOnlinePayment ? "偏好時間" : "預約時間";
+  const gosSubmitLabel = isGeneralEnquiry
+    ? "提交療程查詢"
+    : requiresGosOnlinePayment ? "提交登記・下一步付款" : "提交預約  →";
   const configuredPixelId = getConfiguredMetaPixelIdForBrand(brand.slug, brand.metaPixelId) || "";
 
   useEffect(() => {
@@ -1869,7 +1888,7 @@ export function PublicLeadForm({
 
     if (!isGeneralEnquiry && !formData.appointment_date) {
       setState("error");
-      setMessage("請選擇預約日期。");
+      setMessage(`請選擇${gosDateLabel}。`);
       await logPublicEvent(
         "form_submit_failed",
         { error: "appointment_date_required" },
@@ -2089,10 +2108,10 @@ export function PublicLeadForm({
 
           {state === "success" ? (
             <div className="relative">
-              <Notice tone="success" title="已收到你的預約">
+              <Notice tone="success" title={requiresGosOnlinePayment ? "已收到你的登記" : "已收到你的預約"}>
                 <p>{message}</p>
                 <p className="mt-3">
-                  {brand.name} 預約專員會透過 WhatsApp 聯絡你確認時段。
+                  {requiresGosOnlinePayment ? "付款後，客服會與你確認時段。" : `${brand.name} 預約專員會透過 WhatsApp 聯絡你確認時段。`}
                 </p>
                 {redirectFallbackUrl && (
                   <p className="mt-4">
@@ -2101,7 +2120,7 @@ export function PublicLeadForm({
                       target="_top"
                       className="inline-flex rounded-full bg-[var(--public-cta)] px-5 py-3 text-sm font-bold text-[var(--public-cta-text)]"
                     >
-                      前往確認頁
+                      {requiresGosOnlinePayment ? "前往付款頁" : "前往確認頁"}
                     </a>
                   </p>
                 )}
@@ -2120,7 +2139,7 @@ export function PublicLeadForm({
                   {isGeneralEnquiry ? "想先了解療程？" : "輕鬆預約你的護理"}
                 </h2>
                 <p className="mt-2 text-sm leading-6 text-[var(--public-muted)] sm:text-[15px]">
-                  {isGeneralEnquiry ? "留下稱呼同聯絡電話，GOS 客服會同你了解需要。" : "只需填寫基本資料，我哋會盡快為你確認時段。"}
+                  {isGeneralEnquiry ? "留下稱呼同聯絡電話，GOS 客服會同你了解需要。" : requiresGosOnlinePayment ? "填妥資料後即可網上付款。" : "只需填寫基本資料，我哋會盡快為你確認時段。"}
                 </p>
               </header>
 
@@ -2219,8 +2238,9 @@ export function PublicLeadForm({
                   <div className="min-w-0 sm:col-span-2">{emailField}</div>
 
                   <div className="block min-w-0 text-[13px] font-semibold text-[var(--public-heading)] sm:text-[13px] sm:font-bold">
-                    <span>{isGeneralEnquiry ? "心水日期（選填）" : "預約日期"}</span>
+                    <span>{isGeneralEnquiry ? "心水日期（選填）" : gosDateLabel}</span>
                     <GosDateField
+                      label={gosDateLabel}
                       value={formData.appointment_date}
                       onChange={(value) =>
                         updateField("appointment_date", value)
@@ -2229,8 +2249,10 @@ export function PublicLeadForm({
                   </div>
 
                   <div className="block min-w-0 text-[13px] font-semibold text-[var(--public-heading)] sm:text-[13px] sm:font-bold">
-                    <span>{isGeneralEnquiry ? "心水時間（選填）" : "預約時間"}</span>
+                    <span>{isGeneralEnquiry ? "心水時間（選填）" : gosTimeLabel}</span>
                     <GosTimeField
+                      label={gosTimeLabel}
+                      dateLabel={gosDateLabel}
                       value={formData.appointment_time}
                       times={standardBookingTimes}
                       onChange={(value) =>
@@ -2277,7 +2299,7 @@ export function PublicLeadForm({
                   disabled={previewMode || state === "loading"}
                   className="mt-4 block min-h-12 w-full rounded-[14px] bg-[var(--public-cta)] px-5 py-3 text-base font-bold text-[var(--public-cta-text)] shadow-[0_10px_24px_rgba(255,90,31,0.2)] transition hover:bg-[var(--public-cta-hover)] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-[var(--public-accent-soft)] disabled:opacity-60"
                 >
-                  {previewMode ? "預覽表格" : state === "loading" ? "正在提交..." : isGeneralEnquiry ? "提交療程查詢" : "提交預約  →"}
+                  {previewMode ? "預覽表格" : state === "loading" ? "正在提交..." : gosSubmitLabel}
                 </button>
                 </fieldset>
               </form>
@@ -2292,7 +2314,7 @@ export function PublicLeadForm({
               )}
 
               <p className="mt-3 text-center text-xs leading-5 text-[var(--public-muted)]">
-                {isGeneralEnquiry ? "客服會透過 WhatsApp 或電話跟進你嘅查詢。" : "提交後，預約專員會與你確認時段。"}
+                {isGeneralEnquiry ? "客服會透過 WhatsApp 或電話跟進你嘅查詢。" : requiresGosOnlinePayment ? "付款後，客服會與你確認時段。" : "提交後，預約專員會與你確認時段。"}
               </p>
               {isEmbed && (
                 <PublicLegalFooter
@@ -2729,9 +2751,11 @@ function FormLoadingSkeleton({ brandName = "Marketing OS" }: { brandName?: strin
 }
 
 function GosDateField({
+  label,
   value,
   onChange,
 }: {
+  label: string;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -2776,7 +2800,7 @@ function GosDateField({
       <button
         ref={triggerRef}
         type="button"
-        aria-label="預約日期"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-controls={calendarId}
@@ -2784,7 +2808,7 @@ function GosDateField({
         onClick={() => setIsOpen((current) => !current)}
       >
         <span className={displayValue ? "" : "text-[var(--public-muted)]"}>
-          {displayValue || "選擇預約日期"}
+          {displayValue || `選擇${label}`}
         </span>
         <span aria-hidden="true" className="text-[var(--public-accent)]">
           {isOpen ? "收起" : "日曆"}
@@ -2803,7 +2827,7 @@ function GosDateField({
             id={calendarLabelId}
             className="mb-1 text-center text-xs font-bold text-[var(--public-heading)]"
           >
-            選擇預約日期
+            選擇{label}
           </p>
           <GosBookingCalendar value={value} onSelect={selectDay} />
         </div>
@@ -2813,10 +2837,14 @@ function GosDateField({
 }
 
 function GosTimeField({
+  label,
+  dateLabel,
   value,
   times,
   onChange,
 }: {
+  label: string;
+  dateLabel: string;
   value: string;
   times: string[];
   onChange: (value: string) => void;
@@ -2827,12 +2855,12 @@ function GosTimeField({
   return (
     <div
       role="radiogroup"
-      aria-label="預約時間"
+      aria-label={label}
       aria-describedby={hintId}
       className="mt-1.5 grid grid-cols-4 gap-1.5 rounded-[13px] border border-[var(--public-border)] bg-white p-2"
     >
       <p id={hintId} className="col-span-full text-xs font-medium text-[var(--public-muted)]">
-        星期六、日及香港公眾假期可選 11:00 或 11:30，請先揀預約日期。
+        星期六、日及香港公眾假期可選 11:00 或 11:30，請先揀{dateLabel}。
       </p>
       {displayedTimes.map((time) => {
         const isSelected = time === value;
