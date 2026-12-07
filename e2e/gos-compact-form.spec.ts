@@ -120,7 +120,7 @@ function pixelConfiguredForm() {
   };
 }
 
-function redirectConfiguredForm() {
+function redirectConfiguredForm(treatment = "strawberry-hydrating", value = 228) {
   const config = publicFormConfig();
 
   return {
@@ -128,8 +128,10 @@ function redirectConfiguredForm() {
     form: {
       ...config.form,
       conversion_mode: "thank_you_redirect",
-      success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=laser-hair-removal&value=688`,
+      success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=${treatment}&value=${value}`,
     },
+    treatments: [{ ...config.treatments[0], slug: treatment }],
+    packages: [{ ...config.packages[0], promo_price: value, payment_required: true }],
   };
 }
 
@@ -532,11 +534,12 @@ test("GOS form uses the brand Pixel from LaunchHub after a successful lead", asy
   expect(pixelUrl.searchParams.get("cd[currency]")).toBe("HKD");
 });
 
-test("GOS form overrides a legacy LaunchHub redirect with the official thank-you page", async ({
+test("GOS online registration prepares for payment and uses the official thank-you page", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   const bookingDate = futureBookingDate(4);
-  const officialFinalRedirect = `${gosThankYouUrl}?submitted=1&treatment=laser-hair-removal&value=688&lead_id=gos-redirect-lead&event_id=gos-redirect-event&form_id=${formId}`;
+  const officialFinalRedirect = `${gosThankYouUrl}?submitted=1&treatment=strawberry-hydrating&value=228&lead_id=gos-redirect-lead&event_id=gos-redirect-event&form_id=${formId}`;
 
   await page.route(`**/api/public/forms/${formToken}`, async (route) => {
     await route.fulfill({
@@ -559,9 +562,9 @@ test("GOS form overrides a legacy LaunchHub redirect with the official thank-you
         event_id: "gos-redirect-event",
         form_id: formId,
         conversion_mode: "thank_you_redirect",
-        value: 688,
+        value: 228,
         currency: "HKD",
-        success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=laser-hair-removal&value=688`,
+        success_redirect_url: `${gosThankYouUrl}?submitted=1&treatment=strawberry-hydrating&value=228`,
         final_redirect_url: officialFinalRedirect,
       }),
     });
@@ -601,16 +604,19 @@ test("GOS form overrides a legacy LaunchHub redirect with the official thank-you
 
   const form = page.frameLocator('iframe[title="Campaign registration form"]');
   await expect(form.getByLabel("姓名")).toBeVisible({ timeout: 15_000 });
+  await expect(form.getByLabel("偏好時間")).toBeVisible();
+  await expect(form.getByText("付款後，客服會與你確認時段。")).toBeVisible();
   await form.getByLabel("姓名").fill("GOS Redirect");
   await form.getByLabel("聯絡電話").fill("93456789");
   await form.getByLabel("電郵地址（必填）").fill("gos-fixture@example.test");
-  await form.getByLabel("預約日期").click();
+  await form.getByLabel("偏好日期").click();
+  await expect(form.getByRole("dialog", { name: "選擇偏好日期" })).toBeVisible();
   await form.locator(`[data-day="${bookingDate}"] button`).first().click();
   await form.getByRole("radio", { name: "18:00" }).click();
   await form
     .getByRole("checkbox", { name: "我已閱讀並同意相關條款。" })
     .check();
-  await form.getByRole("button", { name: "提交預約 →" }).click();
+  await form.getByRole("button", { name: "提交登記・下一步付款" }).click();
 
   await expect(page).toHaveURL(/^https:\/\/www\.gosbeauty\.com\/thank-you\?/);
   await expect(page.getByRole("heading", { name: "GOS Thank You" })).toBeVisible();
@@ -619,7 +625,24 @@ test("GOS form overrides a legacy LaunchHub redirect with the official thank-you
   expect(redirectUrl.searchParams.get("submitted")).toBe("1");
   expect(redirectUrl.searchParams.get("lead_id")).toBe("gos-redirect-lead");
   expect(redirectUrl.searchParams.get("form_id")).toBe(formId);
+  expect(redirectUrl.searchParams.get("value")).toBe("228");
 });
+
+for (const [treatment, value] of [["wart-mole-removal", 198], ["laser-hair-removal", 1390]] as const) {
+  test(`GOS ${treatment} HK$${value} permits registration without promising online payment`, async ({ page }) => {
+    await page.route(`**/api/public/forms/${formToken}`, async (route) => {
+      await route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify(redirectConfiguredForm(treatment, value)),
+      });
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/embed/${formToken}?brand=gos-beauty&form_id=${formId}`);
+    await expect(page.getByLabel("預約日期")).toBeVisible();
+    await expect(page.getByRole("button", { name: "提交預約 →" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "提交登記・下一步付款" })).toHaveCount(0);
+  });
+}
 
 for (const cached of [false, true]) {
   test(`GOS enquiry submits without an appointment with ${cached ? "previously cached" : "current"} config`, async ({ page }) => {
