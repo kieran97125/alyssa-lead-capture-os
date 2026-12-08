@@ -2,6 +2,9 @@ import { Suspense } from "react";
 import { EmbedFormClient } from "@/app/embed/[formToken]/EmbedFormClient";
 import { getPublicFormConfig } from "@/lib/data/publicFormConfig";
 
+// Keep database-bound public form reads in the region nearest the primary DB.
+export const preferredRegion = "hnd1";
+
 type ConversionMode = "form_submit_pixel" | "thank_you_redirect";
 type SearchParams = Record<string, string | string[] | undefined>;
 

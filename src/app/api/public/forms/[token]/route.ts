@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPublicFormConfig } from "@/lib/data/publicFormConfig";
 
+// Keep database-bound public form reads in the region nearest the primary DB.
+export const preferredRegion = "hnd1";
+
 const PUBLIC_FORM_CONFIG_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
 };

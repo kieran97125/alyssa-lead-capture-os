@@ -18,6 +18,16 @@ import {
 type PublicRecord = Record<string, unknown>;
 type BranchRow = PublicRecord;
 
+type PublicFormConfigSnapshot = {
+  form: PublicRecord | null;
+  brand: PublicRecord | null;
+  treatments: PublicRecord[];
+  packages: PublicRecord[];
+  branches: BranchRow[];
+  form_packages: PublicRecord[];
+  form_branches: PublicRecord[];
+};
+
 export const PUBLIC_FORM_CONFIG_CACHE_TAG = "public-form-config";
 
 export type PublicFormConfigSuccess = {
@@ -78,8 +88,8 @@ function publicFormRecord(form: PublicRecord): PublicRecord {
 
 // Retry only transient read errors. Never serve an unverified offer as a
 // successful configuration; the existing cache and terminal results stay intact.
-async function readPublicFormQuery<T extends { error: { code?: string } | null; status?: number }>(
-  stage: string, read: (signal: AbortSignal) => PromiseLike<T>
+async function readPublicFormQuery<T extends { error: { code?: string; message?: string } | null; status?: number }>(
+  read: (signal: AbortSignal) => PromiseLike<T>
 ): Promise<T> {
   let result = await read(AbortSignal.timeout(6_000));
   const status = result.status;
@@ -93,11 +103,16 @@ async function readPublicFormQuery<T extends { error: { code?: string } | null; 
     await new Promise(resolve => setTimeout(resolve, 150 + Math.floor(Math.random() * 150)));
     result = await read(AbortSignal.timeout(6_000));
   }
-  if (result.error && !(stage === "forms" && result.error.code === "PGRST116")) {
+  if (result.error) {
     const errorCode = result.error.code ?? "";
+    const errorMessage = result.error.message ?? "";
     console.warn("public_form_config_read_failed", {
-      stage, status: result.status ?? null,
+      stage: "snapshot",
+      status: result.status ?? null,
       code: /^[A-Z0-9_]{1,32}$/.test(errorCode) ? errorCode : "unknown",
+      transport: result.status === 0
+        ? /timeout|deadline/i.test(errorMessage) ? "timeout" : "network"
+        : undefined,
       attempts: transient ? 2 : 1,
     });
   }
@@ -141,15 +156,22 @@ async function loadPublicFormConfig(
   }
 
   const supabase = createSupabaseAdminClient();
-  const { data: form, error: formError } = await readPublicFormQuery("forms", signal => supabase
-    .from("forms")
-    .select(
-      "id,public_form_token,brand_id,status,allowed_domains,default_treatment_id,default_package_id,package_selection_mode,default_branch_id,conversion_mode,success_redirect_url"
-    )
-    .eq("public_form_token", token)
-    .abortSignal(signal).single());
+  const { data, error } = await readPublicFormQuery(signal => supabase
+    .rpc("read_public_form_config_snapshot", { p_token: token }, { get: true })
+    .abortSignal(signal)
+    .overrideTypes<PublicFormConfigSnapshot, { merge: false }>());
+  if (error || !data) return unavailableConfig();
 
-  if (formError && formError.code !== "PGRST116") return unavailableConfig();
+  const {
+    form,
+    brand,
+    treatments,
+    packages: packageRows,
+    branches,
+    form_packages: formPackages,
+    form_branches: formBranches,
+  } = data;
+
   if (!form) {
     return {
       body: { ok: false, error: "invalid_form" },
@@ -168,81 +190,18 @@ async function loadPublicFormConfig(
     };
   }
 
-  const [brandResult, treatmentsResult, branchesResult] =
-    await Promise.all([
-      readPublicFormQuery("brands", signal => supabase
-        .from("brands")
-        .select(
-          "id,name,slug,legal_page_url,legal_link_label,privacy_url,disclaimer_url,operator_name,meta_pixel_id,meta_pixel_pageview_on_embed"
-        )
-        .eq("id", form.brand_id)
-        .abortSignal(signal).single()),
-      readPublicFormQuery("treatments", signal => supabase
-        .from("treatments")
-        .select("id,name,slug,description")
-        .eq("brand_id", form.brand_id)
-        .eq("status", "active")
-        .order("created_at", { ascending: true }).abortSignal(signal)),
-      readPublicFormQuery("branches", signal => supabase
-        .from("branches")
-        .select("id,name,opening_hours")
-        .eq("brand_id", form.brand_id)
-        .eq("status", "active")
-        .order("created_at", { ascending: true }).abortSignal(signal)),
-    ]);
+  if (!brand) return unavailableConfig();
 
-  if (brandResult.error || treatmentsResult.error || branchesResult.error || !brandResult.data) {
-    return unavailableConfig();
-  }
-  const brand = brandResult.data;
-  const treatments = treatmentsResult.data;
-  const branches = branchesResult.data;
-
-  const treatmentIds = (treatments ?? []).map((item) => item.id);
-  const [{ data: formPackages, error: formPackagesError }, formBranchesResult] =
-    await Promise.all([
-      readPublicFormQuery("form_packages", signal => supabase
-        .from("form_packages")
-        .select("package_id,is_default,is_active,display_order")
-        .eq("form_id", form.id)
-        .eq("is_active", true)
-        .order("display_order", { ascending: true }).abortSignal(signal)),
-      readPublicFormQuery("form_branches", signal => supabase
-        .from("form_branches")
-        .select("branch_id,is_default,is_active,display_order")
-        .eq("form_id", form.id)
-        .eq("is_active", true)
-        .order("display_order", { ascending: true }).abortSignal(signal)),
-    ]);
-  if (formPackagesError || formBranchesResult.error) return unavailableConfig();
   const selectedPackageIds =
-    form.package_selection_mode === "customer_choice" &&
-    !formPackagesError &&
-    (formPackages ?? []).length > 0
-      ? (formPackages ?? []).map((item) => item.package_id)
+    form.package_selection_mode === "customer_choice" && formPackages.length > 0
+      ? formPackages.map((item) => item.package_id)
       : form.default_package_id
         ? [form.default_package_id]
         : [];
-  const { data: packageRows, error: packagesError } =
-    treatmentIds.length > 0
-      ? await readPublicFormQuery("packages", signal => supabase
-          .from("packages")
-          .select(
-            "id,treatment_id,name,group_name,original_price,promo_price,currency,payment_required,display_order"
-          )
-          .in("treatment_id", treatmentIds)
-          .in(
-            "id",
-            selectedPackageIds.length > 0 ? selectedPackageIds : ["__none__"]
-          )
-          .eq("status", "active")
-          .order("created_at", { ascending: true }).abortSignal(signal))
-      : { data: [], error: null };
-  if (packagesError) return unavailableConfig();
   const packageOrder = new Map(
     selectedPackageIds.map((packageId, index) => [packageId, index])
   );
-  const packages = [...(packageRows ?? [])].sort(
+  const packages = [...packageRows].sort(
     (a, b) =>
       (packageOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
       (packageOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER)
@@ -252,28 +211,25 @@ async function loadPublicFormConfig(
   );
   const publicTreatments =
     allowedTreatmentIds.size > 0
-      ? (treatments ?? []).filter((item) => allowedTreatmentIds.has(item.id))
+      ? treatments.filter((item) => allowedTreatmentIds.has(item.id))
       : [];
-  const { data: formBranches, error: formBranchesError } = formBranchesResult;
-  const branchRows = (branches ?? []) as BranchRow[];
   const selectedBranchRows =
-    !formBranchesError && (formBranches ?? []).length > 0
-      ? (formBranches ?? [])
+    formBranches.length > 0
+      ? formBranches
           .map((item) => {
-            const row = item as PublicRecord;
-            const branch = branchRows.find(
-              (branchItem) => branchItem.id === row.branch_id
+            const branch = branches.find(
+              (branchItem) => branchItem.id === item.branch_id
             );
             return branch
-              ? withDefaultBranchFlag(branch, Boolean(row.is_default))
+              ? withDefaultBranchFlag(branch, Boolean(item.is_default))
               : null;
           })
           .filter((item): item is BranchRow => Boolean(item))
       : form.default_branch_id
-        ? branchRows
+        ? branches
             .filter((branch) => branch.id === form.default_branch_id)
             .map((branch) => withDefaultBranchFlag(branch, true))
-        : branchRows.map((branch, index) =>
+        : branches.map((branch, index) =>
             withDefaultBranchFlag(branch, index === 0)
           );
 
@@ -284,10 +240,10 @@ async function loadPublicFormConfig(
   return {
     body: {
       ok: true,
-      form: publicFormRecord(form as PublicRecord),
-      brand: (brand ?? null) as PublicRecord | null,
-      treatments: publicTreatments as PublicRecord[],
-      packages: packages as PublicRecord[],
+      form: publicFormRecord(form),
+      brand,
+      treatments: publicTreatments,
+      packages,
       branches: selectedBranchRows,
     },
     status: 200,
@@ -302,7 +258,7 @@ const getCachedPublicFormConfig = unstable_cache(
     if (result.status >= 500) throw new Error("public_form_configuration_unavailable");
     return result;
   },
-  ["public-form-config-v4"],
+  ["public-form-config-v5"],
   {
     revalidate: 60,
     tags: [PUBLIC_FORM_CONFIG_CACHE_TAG],
