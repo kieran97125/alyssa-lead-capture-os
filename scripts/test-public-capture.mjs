@@ -237,7 +237,7 @@ const routeDb={from(table){const q={select(){return q},eq(){return q},order(){re
   const data=table==="acquisition_operation_receipts"?partnerReceipt:table==="landing_pages"?partnerPage:table==="forms"?form:table==="form_branches"?[{branch_id:branchId,is_default:true,is_active:true}]:table==="packages"?{id:packageId,treatment_id:treatmentId,name:"Synthetic",promo_price:588,currency:"HKD",payment_required:false}:table==="treatments"?{id:treatmentId,brand_id:brandId,name:"Synthetic"}:table==="branches"?{id:branchId,brand_id:brandId,name:"Synthetic"}:table==="brands"?{slug:routeBrandSlug,name:"Synthetic Brand"}:null;
   return Promise.resolve({data,error:null}).then(resolve,reject);
 }};return q;}};
-const route=loader({"@/lib/data/landingPageStore":{getPublishedLandingPageBySlug:async slug=>slug===partnerSlug?{id:partnerPage.id,brandId,formId}:null},"next/server":{...next,after:fn=>{if(scheduleFailure)throw Error("Synthetic scheduler unavailable");background.push(fn)}},"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>adminReady,createSupabaseAdminClient:()=>routeDb},"@/lib/capture/publicCapture":{...capture,readPublicCaptureReceipt:async(input)=>{if(replayedReceipt&&receiptExpectedHash&&input.requestHash!==receiptExpectedHash)throw new capture.PublicCaptureError("capture_idempotency_conflict");return replayedReceipt;},persistPublicCapture:async(input)=>{if(routeError)throw new capture.PublicCaptureError(routeError);persisted.push(input);return{response,replayed:false};}},"@/lib/capture/leadDelivery":{processPublicLeadDeliveries:async()=>{throw Error("Only an explicitly invoked background fixture may deliver");}}})("src/app/api/public/leads/route.ts");
+const route=loader({"@/lib/data/landingPageStore":{getPublishedLandingPageBySlug:async slug=>slug===partnerSlug?{id:partnerPage.id,brandId,formId}:null},"next/server":{...next,after:fn=>{if(scheduleFailure)throw Error("Synthetic scheduler unavailable");background.push(fn)}},"@/lib/supabase/admin":{hasSupabaseAdminEnv:()=>adminReady,createSupabaseAdminClient:()=>routeDb},"@/lib/capture/publicCapture":{...capture,readPublicCaptureReceipt:async(input)=>{if(replayedReceipt&&receiptExpectedHash&&input.requestHash!==receiptExpectedHash)throw new capture.PublicCaptureError("capture_idempotency_conflict");return replayedReceipt;},persistPublicCapture:async(input)=>{if(routeError)throw new capture.PublicCaptureError(routeError);persisted.push(input);return{response:input.response.blog_attribution?{...response,...input.response}:response,replayed:false};}},"@/lib/capture/leadDelivery":{processPublicLeadDeliveries:async()=>{throw Error("Only an explicitly invoked background fixture may deliver");}}})("src/app/api/public/leads/route.ts");
 const validBody={form_token:"synthetic-form",submission_id:uuid("b"),customer_name:"Synthetic",phone:"10000001",email:"  form+receipt@example.test  ",treatment_id:treatmentId,package_id:packageId,branch_id:branchId,appointment_date:"2026-11-20",appointment_time:"14:00",payment_option:"booking_only",legalConsentAccepted:true,submitted_touch_json:{current_page_url:"https://example.test/campaign?utm_source=meta&utm_medium=paid&utm_campaign=synthetic",utm_source:"meta",utm_medium:"paid",utm_campaign:"synthetic"}};
 let ip=1;
 async function request(body=validBody,headers={}) {return route.POST(new next.NextRequest("https://example.test/api/public/leads",{method:"POST",headers:{"content-type":"application/json",origin:"https://example.test","x-forwarded-for":`203.0.113.${ip++}`,...headers},body:JSON.stringify(body)}));}
@@ -325,6 +325,82 @@ try {
     const ordinary=await request({...validBody,koc_code:"demo",partner_offer_v1:promotion,submitted_touch_json:{utm_source:"google",utm_campaign:partnerPayload.campaignAd}});
     assert.equal(ordinary.status,201);assert.equal(persisted.at(-1).snapshot.raw_payload_json.partner_offer_v1,undefined);
     assert.match(persisted.at(-1).delivery.payload.campaignAd,/^UTM · GOSPARTNER-/);
+  });
+  await test("GOS paid Blog entry survives as article, original campaign and ad on the accepted registration", async () => {
+    const website = "https://www.gosbeauty.com";
+    const article = "/post/skin-guide";
+    const treatment = website + "/strawberry-hydrating-facial";
+    const parent = treatment + "?blog_entry_path=" + encodeURIComponent(article);
+    const origin = routeBrandSlug;
+    const originalForm = { ...form };
+    routeBrandSlug = "gos-beauty";
+    form.allowed_domains = [website];
+    form.success_redirect_url = website + "/thank-you?submitted=1&treatment=strawberry";
+    try {
+      const result = await request({
+        ...validBody,
+        submitted_touch_json: {
+          parent_url: parent,
+          current_page_url: treatment,
+          landing_page_url: treatment,
+          utm_source: "meta",
+          utm_medium: "paid_social",
+          utm_campaign: "blog_skin_guide",
+          utm_content: "skin_guide_creative",
+          campaign_id: "123456789",
+          ad_id: "987654321",
+        },
+      }, { origin: website });
+      assert.equal(result.status, 201);
+      const captured = persisted.at(-1);
+      assert.equal(captured.snapshot.landing_page_url, website + article);
+      assert.equal(new URL(captured.snapshot.current_page_url).pathname, new URL(treatment).pathname);
+      assert.equal(captured.snapshot.submitted_touch_json.blog_entry_path, article);
+      assert.equal(captured.snapshot.meta_ad_id, "987654321");
+      const body = await result.json();
+      const destination = new URL(body.final_redirect_url);
+      assert.equal(destination.searchParams.get("blog_entry_path"), article);
+      assert.equal(destination.searchParams.get("blog_utm_campaign"), "blog_skin_guide");
+      assert.equal(destination.searchParams.get("blog_ad_id"), "987654321");
+      assert.equal(destination.searchParams.get("utm_source"), null);
+      assert.equal(destination.searchParams.get("lead_id"), leadId);
+      assert.equal(captured.delivery.enabled, true);
+      const qa = {
+        ...validBody,
+        customer_name: "QA GOS Blog fixture",
+        phone: "00000008",
+        email: "qa+gos-blog-fixture@example.invalid",
+        submitted_touch_json: {
+          parent_url: parent,
+          current_page_url: treatment,
+          utm_source: "qa",
+          utm_medium: "test",
+          utm_campaign: "gos_blog_qa_fixture",
+        },
+      };
+      assert.equal((await request(qa, { origin: website })).status, 201);
+      assert.equal(persisted.at(-1).delivery.enabled, false);
+      assert.equal(persisted.at(-1).snapshot.raw_payload_json.qa_fixture, "gos_blog_attribution");
+      assert.equal((await request({ ...qa, phone: "10000001" }, { origin: website })).status, 201);
+      assert.equal(persisted.at(-1).delivery.enabled, true, "A URL campaign alone cannot suppress delivery");
+    } finally {
+      routeBrandSlug = origin;
+      Object.assign(form, originalForm);
+    }
+  });
+  await test("Blog metadata stays on canonical GOS entry articles and the trusted thank-you destination", () => {
+    const { getGosBlogEntryUrl, captureGosBlogAttribution, attachGosBlogToThankYou } =
+      loader()("src/lib/attribution/gosBlogAttribution.ts");
+    for (const path of ["//example.test/post/x", "/post/../x", "/post/%2e%2e", "/post/x%2fy", "/post/x?private=1", "/blog", "/blog/categories/skin"]) {
+      assert.equal(getGosBlogEntryUrl(path), null);
+    }
+    assert.equal(captureGosBlogAttribution({ parent_url: "https://example.test/treatment", blog_entry_path: "/post/x" }), null);
+    assert.equal(captureGosBlogAttribution({
+      parent_url: "https://www.gosbeauty.com/treatment?blog_entry_path=%2Fpost%2Fnew",
+      blog_entry_path: "/post/old",
+    }), null);
+    const unrelated = "https://www.gosbeauty.com/service";
+    assert.equal(attachGosBlogToThankYou(unrelated, { blog_entry_path: "/post/x" }), unrelated);
   });
 } finally {for(const[k,v]of Object.entries(envBefore)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 await test("native Wix email-only bookings keep the submitted email, Hong Kong time and immutable source", async () => {
