@@ -160,7 +160,7 @@ async function loadPublicFormConfig(
     .rpc("read_public_form_config_snapshot", { p_token: token }, { get: true })
     .abortSignal(signal)
     .overrideTypes<PublicFormConfigSnapshot, { merge: false }>());
-  if (error || !data) return unavailableConfig();
+  if (error || !data || !("form" in data)) return unavailableConfig();
 
   const {
     form,
