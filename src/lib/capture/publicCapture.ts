@@ -10,6 +10,15 @@ export const captureResponseSchema = z.object({
   conversion_mode: z.string(), success_redirect_url: z.string().nullable(),
   value: z.number(), source_type: z.string(), tracking_status: z.string(), audit_reason: z.string(),
   attribution_trace_id: z.string(),
+  blog_attribution: z.object({
+    blog_entry_path: z.string(),
+    utm_source: z.string().optional(),
+    utm_medium: z.string().optional(),
+    utm_campaign: z.string().optional(),
+    utm_content: z.string().optional(),
+    campaign_id: z.string().optional(),
+    ad_id: z.string().optional(),
+  }).optional(),
 }).passthrough();
 export type CaptureResponse = z.infer<typeof captureResponseSchema>;
 

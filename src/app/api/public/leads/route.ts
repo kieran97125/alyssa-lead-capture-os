@@ -7,6 +7,11 @@ import {
 } from "@/lib/attribution/classify";
 import { preferredPageUrl } from "@/lib/attribution/display";
 import {
+  attachGosBlogToThankYou,
+  captureGosBlogAttribution,
+  getGosBlogEntryUrl,
+} from "@/lib/attribution/gosBlogAttribution";
+import {
   PUBLIC_ATTRIBUTION_CLIENT_COOKIE_NAME,
   PUBLIC_ATTRIBUTION_COOKIE_NAME,
   chooseBestPublicAttribution,
@@ -940,7 +945,7 @@ function acceptedCaptureResponse(receipt: CaptureResponse, attributionDebug?: Re
   const finalRedirectUrl = receipt.conversion_mode === "thank_you_redirect"
     ? buildSubmittedSuccessRedirectUrl({ successRedirectUrl: receipt.success_redirect_url,
         leadId: receipt.lead_id, eventId: receipt.event_id, formId: receipt.form_id, value: receipt.value }) : null;
-  return NextResponse.json({ ...receipt, final_redirect_url: finalRedirectUrl,
+  return NextResponse.json({ ...receipt, final_redirect_url: attachGosBlogToThankYou(finalRedirectUrl, receipt.blog_attribution),
     ...(attributionDebug ? { attribution_debug: attributionDebug } : {}) }, { status: 201 });
 }
 
@@ -1332,6 +1337,20 @@ export async function POST(request: NextRequest) {
   const packageDisplayPrice = packageRecord.promo_price ?? packageRecord.original_price ?? 0;
   const submittedAt = new Date().toISOString();
   const legalBrandRecord = (brandRecord ?? {}) as Record<string, unknown>;
+  const blogAttribution = legalBrandRecord.slug === "gos-beauty"
+    ? captureGosBlogAttribution(submittedTouch)
+    : null;
+  if (blogAttribution) {
+    submittedTouch.blog_entry_path = blogAttribution.blog_entry_path;
+    submittedTouch.landing_page_url = getGosBlogEntryUrl(blogAttribution.blog_entry_path);
+  }
+  // An approved synthetic journey can exercise the production capture without
+  // creating a staff follow-up. A campaign marker alone never suppresses delivery.
+  const blogQaFixture = blogAttribution?.utm_source === "qa" &&
+    /^gos_blog_qa_[a-z0-9_]+$/.test(blogAttribution.utm_campaign || "") &&
+    normalizedPhone === "+85200000000" &&
+    /^qa\+gos-blog-[a-z0-9]+@example\.invalid$/i.test(email || "") &&
+    customerName.startsWith("QA GOS Blog ");
   const legalProfile = getBrandLegalProfile({
     brandSlug: cleanText(legalBrandRecord.slug, 120) || "brand",
     brandName: cleanText(legalBrandRecord.name, 200) || "brand",
@@ -1398,6 +1417,7 @@ export async function POST(request: NextRequest) {
           submittedTouch,
         }),
         ...(partnerIdentity ? { partner_offer_v1: partnerIdentity } : {}),
+        ...(blogQaFixture ? { qa_fixture: "gos_blog_attribution" } : {}),
       },
       utm_source: cleanText(submittedTouch.utm_source, 300),
       utm_medium: cleanText(submittedTouch.utm_medium, 300),
@@ -1471,7 +1491,10 @@ export async function POST(request: NextRequest) {
           event_type: "organic_source_assigned", event_payload_json: { audit_reason: classification.auditReason },
         }] : []),
       ],
-      delivery: { enabled: process.env.GOOGLE_SHEETS_SYNC_ENABLED?.trim().toLowerCase() === "true", payload: sheetPayload },
+      delivery: {
+        enabled: !blogQaFixture && process.env.GOOGLE_SHEETS_SYNC_ENABLED?.trim().toLowerCase() === "true",
+        payload: sheetPayload,
+      },
       response: {
         form_id: form.id, event_id: cleanText(submittedTouch.client_event_id, 120) || "",
         conversion_mode: normalizeConversionMode(form.conversion_mode),
@@ -1479,6 +1502,7 @@ export async function POST(request: NextRequest) {
         value: Number(packageDisplayPrice), currency: packageRecord.currency || "HKD", source_type: classification.sourceType,
         tracking_status: classification.trackingStatus, audit_reason: classification.auditReason,
         attribution_trace_id: attributionTraceId,
+        ...(blogAttribution ? { blog_attribution: blogAttribution } : {}),
       },
     });
   } catch (error) {

@@ -5,7 +5,9 @@ import { CrmShell } from "@/components/crm/CrmShell";
 import { CrmStatusBadge } from "@/components/crm/CrmStatusBadge";
 import { WhatsAppSendBox } from "@/components/crm/WhatsAppSendBox";
 import { SubmitButton } from "@/components/alyssa/SubmitButton";
-import { formatDateTime, getLeadRows } from "@/lib/data/businessMetrics";
+import { formatDateTime, getLeadRows, type LeadRow } from "@/lib/data/businessMetrics";
+import { cleanAttributionText } from "@/lib/attribution/display";
+import { getGosBlogEntryUrl } from "@/lib/attribution/gosBlogAttribution";
 import {
   crmPipelineStatuses,
   toCrmLeadCase,
@@ -429,6 +431,7 @@ export default async function CrmLeadDetailPage({
             </div>
             <MarketingTrackingPanel
               leadCase={leadCase}
+              sourceSnapshot={lead.sourceSnapshot}
               formToken={bundle.caseRecord?.form_token || "-"}
               lostReason={bundle.caseRecord?.lost_reason || "-"}
               hasCtwa={hasCtwa}
@@ -676,7 +679,7 @@ function WhatsAppConnectionPanel({
   );
 }
 
-function InfoLine({ label, value }: { label: string; value: string }) {
+function InfoLine({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="grid gap-1 rounded-md bg-[#f8fafc] px-2.5 py-2 sm:grid-cols-[118px_1fr]">
       <dt className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#64748b]">
@@ -738,15 +741,24 @@ function ActionPanel({
 
 function MarketingTrackingPanel({
   leadCase,
+  sourceSnapshot,
   formToken,
   lostReason,
   hasCtwa,
 }: {
   leadCase: CrmLeadCase;
+  sourceSnapshot: LeadRow["sourceSnapshot"];
   formToken: string;
   lostReason: string;
   hasCtwa: boolean;
 }) {
+  const touch = sourceSnapshot?.submitted_touch_json;
+  const blogEntryUrl = getGosBlogEntryUrl(touch?.blog_entry_path);
+  const campaignId = cleanAttributionText(
+    sourceSnapshot?.meta_campaign_id || touch?.campaign_id || touch?.utm_id
+  );
+  const adId = cleanAttributionText(sourceSnapshot?.meta_ad_id || touch?.ad_id);
+
   return (
     <details className="rounded-lg border border-[#e5e7eb] bg-white p-3.5 xl:col-span-3">
       <summary className="cursor-pointer list-none">
@@ -779,8 +791,17 @@ function MarketingTrackingPanel({
           <InfoLine label="登記頁" value={leadCase.landingPageSlug || "-"} />
           <InfoLine label="表格識別" value={formToken} />
           <InfoLine label="頁面網址" value={leadCase.pageUrl || "-"} />
+          {blogEntryUrl && (
+            <InfoLine label="Blog 來源文章" value={(
+              <a href={blogEntryUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+                {blogEntryUrl}
+              </a>
+            )} />
+          )}
           <InfoLine label="Campaign" value={leadCase.campaignLabel} />
           <InfoLine label="廣告內容" value={leadCase.adLabel} />
+          {blogEntryUrl && campaignId && <InfoLine label="Campaign ID" value={campaignId} />}
+          {blogEntryUrl && adId && <InfoLine label="Ad ID" value={adId} />}
           <InfoLine label="流失原因" value={lostReason} />
         </Panel>
 

@@ -60,6 +60,7 @@ export type TouchPayload = {
   parent_origin?: string | null;
   storage_status?: string | null;
   landing_page_url?: string | null;
+  blog_entry_path?: string | null;
   current_page_url?: string | null;
   page_url?: string | null;
   page_path?: string | null;
