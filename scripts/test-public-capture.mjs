@@ -368,7 +368,7 @@ try {
       const qa = {
         ...validBody,
         customer_name: "QA GOS Blog fixture",
-        phone: "00000000",
+        phone: "00000008",
         email: "qa+gos-blog-fixture@example.invalid",
         submitted_touch_json: {
           parent_url: parent,
