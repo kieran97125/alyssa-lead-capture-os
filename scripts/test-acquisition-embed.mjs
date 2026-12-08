@@ -129,9 +129,9 @@ assert.equal(redirected.window.top.location.href, "https://www.alyssa.hk/thankyo
 const previous = { node: process.env.NODE_ENV, fixtures: process.env.ALYSSA_E2E_FIXTURES };
 let envReady = true;
 const cache = new Map();
-const errors = new Map();
-const readCounts = new Map();
-const transientFailures = new Map();
+let snapshotError = null;
+let readCount = 0;
+let transientFailures = 0;
 const records = {
   forms: [{ id: "form", public_form_token: "stable-token", brand_id: "brand", status: "active", default_treatment_id: "treatment", default_package_id: "package", default_branch_id: "branch", package_selection_mode: "fixed" }],
   brands: [{ id: "brand", name: "Synthetic", slug: "synthetic", meta_pixel_pageview_on_embed: true }],
@@ -140,9 +140,29 @@ const records = {
   branches: [{ id: "branch", brand_id: "brand", name: "Synthetic", status: "active" }],
   form_packages: [], form_branches: [],
 };
-function query(table) {
-  const filters = []; let single = false;
-  const q = { select() { return q; }, eq(k, v) { filters.push(row => row[k] === v); return q; }, in(k, vs) { filters.push(row => vs.includes(row[k])); return q; }, order() { return q; }, abortSignal(signal) { assert.ok(signal instanceof AbortSignal); return q; }, single() { single = true; return q; }, then(resolve, reject) { readCounts.set(table, (readCounts.get(table) ?? 0) + 1); const rows = (records[table] || []).filter(row => filters.every(filter => filter(row))); const left = transientFailures.get(table) ?? 0; if (left > 0) { transientFailures.set(table, left - 1); return Promise.resolve({ data: null, error: { code: "PGRST003" }, status: 504 }).then(resolve, reject); } return Promise.resolve({ data: single ? rows[0] ?? null : rows, error: errors.get(table) || null }).then(resolve, reject); } }; return q;
+function readSnapshot(name, args, options) {
+  assert.equal(name, "read_public_form_config_snapshot");
+  assert.deepEqual(options, { get: true });
+  return {
+    abortSignal(signal) {
+      assert.ok(signal instanceof AbortSignal);
+      assert.equal(signal.aborted, false);
+      return { async overrideTypes() {
+        readCount += 1;
+        if (transientFailures > 0) {
+          transientFailures -= 1;
+          return { data: null, error: { code: "PGRST003" }, status: 504 };
+        }
+        if (snapshotError) return { data: null, error: snapshotError };
+        const form = records.forms.find(row => row.public_form_token === args.p_token) ?? null;
+        return { error: null, data: {
+          form, brand: records.brands[0] ?? null, treatments: records.treatments,
+          packages: records.packages, branches: records.branches,
+          form_packages: records.form_packages, form_branches: records.form_branches,
+        } };
+      } };
+    },
+  };
 }
 const publicConfig = load("src/lib/data/publicFormConfig.ts", {
   "@/lib/acquisition/gosPartnerBrand": load("src/lib/acquisition/gosPartnerBrand.ts"),
@@ -150,7 +170,7 @@ const publicConfig = load("src/lib/data/publicFormConfig.ts", {
   "server-only": {},
   "next/cache": { unstable_cache: fn => async token => { if (cache.has(token)) return cache.get(token); const result = await fn(token); cache.set(token, result); return result; } },
   "@/lib/data/alyssaConfig": { alyssaDefaultForm: { id: "seed", publicFormToken: "seed-token" }, alyssaBrand: {}, alyssaTreatments: [], alyssaPackages: [], alyssaBranches: [] },
-  "@/lib/supabase/admin": { hasSupabaseAdminEnv: () => envReady, createSupabaseAdminClient: () => ({ from: query }) },
+  "@/lib/supabase/admin": { hasSupabaseAdminEnv: () => envReady, createSupabaseAdminClient: () => ({ rpc: readSnapshot }) },
 });
 try {
   process.env.NODE_ENV = "production"; delete process.env.ALYSSA_E2E_FIXTURES;
@@ -160,24 +180,25 @@ try {
   assert.equal((await publicConfig.getPublicFormConfig("seed-token")).body.mode, "local_seed", "Explicit isolated fixtures remain supported");
   delete process.env.ALYSSA_E2E_FIXTURES; envReady = true; cache.clear();
   assert.equal((await publicConfig.getPublicFormConfig("not-found")).status, 404);
-  for (const table of ["forms", "brands", "treatments", "branches", "form_packages", "form_branches", "packages"]) {
-    cache.clear(); errors.set(table, { code: "SYNTHETIC_STORAGE_ERROR" });
-    assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503, `${table} failure cannot pretend to be a complete configuration`);
-    errors.delete(table);
-    assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, `${table} outage result was not cached; retry recovers`);
-  }
-  cache.clear(); readCounts.clear(); transientFailures.set("form_packages", 1);
+  cache.clear(); readCount = 0;
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200);
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200);
+  assert.equal(readCount, 1, "One read loads the snapshot and subsequent reads reuse the cache");
+  cache.clear(); snapshotError = { code: "SYNTHETIC_STORAGE_ERROR" };
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503, "Snapshot failure cannot pretend to be a complete configuration");
+  snapshotError = null;
+  assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, "A failed snapshot is not cached");
+  cache.clear(); readCount = 0; transientFailures = 1;
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, "One transient configuration read recovers");
-  assert.equal(readCounts.get("form_packages"), 2);
-  assert.equal(readCounts.get("forms"), 1, "Only the failed query is retried");
-  cache.clear(); readCounts.clear(); transientFailures.set("form_packages", 2);
+  assert.equal(readCount, 2);
+  cache.clear(); readCount = 0; transientFailures = 2;
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503);
-  assert.equal(readCounts.get("form_packages"), 2, "Persistent outage has a bounded retry");
+  assert.equal(readCount, 2, "Persistent outage has a bounded retry");
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 200, "Outage is never cached");
-  cache.clear(); readCounts.clear(); errors.set("brands", { code: "42501" });
+  cache.clear(); readCount = 0; snapshotError = { code: "42501" };
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 503);
-  assert.equal(readCounts.get("brands"), 1, "Permission denial is not retried");
-  errors.delete("brands");
+  assert.equal(readCount, 1, "Permission denial is not retried");
+  snapshotError = null;
   cache.clear(); records.forms[0].status = "archived";
   assert.equal((await publicConfig.getPublicFormConfig("stable-token")).status, 410);
   records.forms[0].status = "active"; cache.clear();
