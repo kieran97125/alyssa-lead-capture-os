@@ -1348,7 +1348,7 @@ export async function POST(request: NextRequest) {
   // creating a staff follow-up. A campaign marker alone never suppresses delivery.
   const blogQaFixture = blogAttribution?.utm_source === "qa" &&
     /^gos_blog_qa_[a-z0-9_]+$/.test(blogAttribution.utm_campaign || "") &&
-    normalizedPhone === "+85200000000" &&
+    normalizedPhone === "+85200000008" &&
     /^qa\+gos-blog-[a-z0-9]+@example\.invalid$/i.test(email || "") &&
     customerName.startsWith("QA GOS Blog ");
   const legalProfile = getBrandLegalProfile({
