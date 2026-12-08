@@ -1502,7 +1502,7 @@ export async function POST(request: NextRequest) {
         value: Number(packageDisplayPrice), currency: packageRecord.currency || "HKD", source_type: classification.sourceType,
         tracking_status: classification.trackingStatus, audit_reason: classification.auditReason,
         attribution_trace_id: attributionTraceId,
-        ...(blogAttribution ? { blog_attribution: blogAttribution } : {}),
+        blog_attribution: blogAttribution || undefined,
       },
     });
   } catch (error) {
